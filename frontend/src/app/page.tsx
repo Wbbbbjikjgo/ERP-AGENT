@@ -81,6 +81,11 @@ function ChatWorkspace() {
 
   return (
     <div className="flex h-screen overflow-hidden">
+      {chat.error && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm text-white shadow-lg">
+          请求失败：{chat.error}
+        </div>
+      )}
       <Sidebar
         conversations={history.conversations}
         activeThreadId={chat.threadId}
