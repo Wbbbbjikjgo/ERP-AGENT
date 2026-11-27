@@ -81,11 +81,23 @@ def load_harness_config(config_path: Path | None = None) -> dict[str, Any]:
         return _DEFAULT_CONFIG
 
 
+# 任务类型优先级：动作意图（分析/下单）应压过实体词（供应商/库存）。
+# 例如"分析供应商信用分布"同时命中 analysis 和 supplier，应判为 analysis。
+DEFAULT_TASK_PRIORITY = {
+    "analysis": 10,
+    "order": 10,
+    "inventory": 5,
+    "supplier": 4,
+    "default": 1,
+}
+
+
 def detect_task_type(messages: list[Any], config: dict[str, Any]) -> str:
     """根据用户消息识别任务类型，用于选择对应的评审标准。
 
     规则：取最近一条 HumanMessage 的文本，按 task_types 的关键词命中判定。
-    多个类型命中时取关键词命中数量最多者；无命中返回 "default"。
+    使用 `关键词命中数 × 任务优先级` 打分，避免"供应商"等实体词压过"分析"等动作词。
+    无命中返回 "default"。
     """
     task_types = config.get("task_types", {})
     if not task_types:
@@ -105,8 +117,16 @@ def detect_task_type(messages: list[Any], config: dict[str, Any]) -> str:
     for task_type, spec in task_types.items():
         keywords = spec.get("keywords", []) if isinstance(spec, dict) else []
         score = sum(1 for kw in keywords if kw in user_text)
-        if score > best_score:
-            best_type, best_score = task_type, score
+        if score <= 0:
+            continue
+        priority = (
+            spec.get("priority", DEFAULT_TASK_PRIORITY.get(task_type, 1))
+            if isinstance(spec, dict)
+            else DEFAULT_TASK_PRIORITY.get(task_type, 1)
+        )
+        weighted = score * int(priority)
+        if weighted > best_score:
+            best_type, best_score = task_type, weighted
 
     return best_type
 
@@ -162,8 +182,19 @@ class HarnessPhaseMiddleware(AgentMiddleware):
 
     state_schema = HarnessPhaseState
 
+    # 默认只对"复杂任务"启用评审，避免简单问答被 grader 反复打回
+    DEFAULT_REVIEW_TASK_TYPES = ("analysis", "order")
+
     def __init__(self, config_path: Path | None = None):
         self._config = load_harness_config(config_path)
+        review_cfg = self._config.get("review", {}) if isinstance(self._config, dict) else {}
+        self._review_enabled = review_cfg.get("enabled", True)
+        configured_types = review_cfg.get("task_types")
+        self._review_task_types = tuple(
+            configured_types
+            if isinstance(configured_types, list) and configured_types
+            else self.DEFAULT_REVIEW_TASK_TYPES
+        )
         self.tools = []
 
     @property
@@ -180,12 +211,41 @@ class HarnessPhaseMiddleware(AgentMiddleware):
             return updates
 
         task_type = detect_task_type(state.get("messages", []), self._config)
+
+        # 仅对复杂任务启用评审；简单问答/单次查询/偏好设置不注入 rubric，
+        # 避免 grader 反复打回导致多余的模型调用和工具调用。
+        if self._looks_like_preference(state.get("messages", [])):
+            agent_logger.info("Harness review skipped (preference instruction)")
+            return updates
+
+        if not self._review_enabled or task_type not in self._review_task_types:
+            agent_logger.info(
+                f"Harness review skipped (task_type={task_type}, "
+                f"review_types={list(self._review_task_types)})"
+            )
+            return updates
+
         rubric = build_rubric(task_type, self._config)
         if rubric:
             updates["rubric"] = rubric
             agent_logger.info(f"Harness rubric injected (task_type={task_type})")
 
         return updates
+
+    @staticmethod
+    def _looks_like_preference(messages: list[Any]) -> bool:
+        """判断当前用户消息是否只是偏好/设置指令（不需要 Review）。"""
+        for msg in reversed(messages or []):
+            if getattr(msg, "type", "") != "human":
+                continue
+            text = str(getattr(msg, "content", "") or "")
+            if not text:
+                continue
+            return (
+                len(text) <= 100
+                and any(kw in text for kw in ("记住", "以后", "默认", "偏好", "设置"))
+            )
+        return False
 
     def after_model(self, state: Any, runtime: Runtime) -> dict[str, Any] | None:
         """模型返回后：跟踪阶段 + 同步结构化 plan。

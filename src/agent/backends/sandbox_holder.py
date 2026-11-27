@@ -1,37 +1,49 @@
 """
-沙箱全局持有器
+沙箱请求级持有器（ContextVar）
 
-让所有工具（document_generator / chart_generator 等）
-能够访问当前活跃的沙箱实例，确保文件生成在沙箱中执行。
+生产问题：全局单例会让并发请求互相串沙箱。
+改造后：每次请求在进入 Agent 前 `set_sandbox()`，工具通过 `get_sandbox()` 读取
+**当前请求上下文**里的沙箱；请求结束 `reset_sandbox(token)` 恢复。
 
-使用方式：
-    from ..backends.sandbox_holder import get_sandbox, set_sandbox
-    sandbox = get_sandbox()
-    if sandbox:
-        sandbox.write_file("/workspace/output/report.md", content)
+保留一个显式 fallback（仅供单测/脚本使用），请求链路禁止依赖它。
 """
+from contextvars import ContextVar, Token
 from typing import Optional
 
-# 全局沙箱实例（由 main_agent.py 在创建 Agent 时设置）
-_active_sandbox = None
+_active_sandbox: ContextVar[Optional[object]] = ContextVar("active_sandbox", default=None)
+_fallback_sandbox: Optional[object] = None
 
 
-def set_sandbox(sandbox):
-    """设置当前活跃的沙箱实例（main_agent.py 调用）"""
-    global _active_sandbox
-    _active_sandbox = sandbox
+def set_sandbox(sandbox) -> Token:
+    """设置当前请求上下文的沙箱，返回用于恢复的 token。"""
+    return _active_sandbox.set(sandbox)
+
+
+def reset_sandbox(token: Token) -> None:
+    """恢复上一个上下文的沙箱（请求结束时调用）。"""
+    try:
+        _active_sandbox.reset(token)
+    except Exception:
+        pass
+
+
+def set_fallback_sandbox(sandbox) -> None:
+    """显式设置进程级 fallback（仅测试/脚本使用，生产请求不要用）。"""
+    global _fallback_sandbox
+    _fallback_sandbox = sandbox
 
 
 def get_sandbox():
-    """获取当前活跃的沙箱实例（工具调用）"""
-    return _active_sandbox
+    """获取当前请求上下文的沙箱；没有则回退到显式 fallback。"""
+    sandbox = _active_sandbox.get()
+    return sandbox if sandbox is not None else _fallback_sandbox
 
 
 def has_sandbox() -> bool:
-    """检查沙箱是否可用"""
-    if _active_sandbox is None:
+    sandbox = get_sandbox()
+    if sandbox is None:
         return False
     try:
-        return _active_sandbox.ping()
+        return bool(sandbox.ping())
     except Exception:
         return False

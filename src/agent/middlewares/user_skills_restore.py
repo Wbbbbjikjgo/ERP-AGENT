@@ -15,6 +15,7 @@ from typing import Any, Dict
 
 from langchain.agents.middleware import AgentMiddleware, Runtime
 from ..log_utils import middleware_logger
+from .runtime_utils import get_tenant_id, get_user_id
 
 
 class UserSkillsRestoreMiddleware(AgentMiddleware):
@@ -28,14 +29,21 @@ class UserSkillsRestoreMiddleware(AgentMiddleware):
     - 增量同步：hash 比对，仅恢复变更的文件
 
     工作流程：
-    1. store.search(namespace=("persisted-skills", user_id)) → 技能清单
+    1. store.search(namespace=("persisted-skills", tenant_id, user_id)) → 技能清单
     2. 逐个读取技能内容 → hash 比对 → 增量写入沙箱
-    3. 记录恢复结果
+    3. 记录恢复结果（默认租户兼容旧 namespace）
     """
 
-    def __init__(self, store=None, user_id: str = "default_user", sandbox_backend=None):
+    def __init__(
+        self,
+        store=None,
+        user_id: str = "default_user",
+        sandbox_backend=None,
+        tenant_id: str = "default",
+    ):
         self._store = store
         self._user_id = user_id
+        self._tenant_id = tenant_id or "default"
         self._sandbox_backend = sandbox_backend
         # 文件级哈希缓存：skill_path → hash
         self._restored_hashes: Dict[str, str] = {}
@@ -59,16 +67,28 @@ class UserSkillsRestoreMiddleware(AgentMiddleware):
         if self._store is None or self._sandbox_backend is None:
             return None
 
-        self._restore_skills()
+        self._restore_skills(
+            get_user_id(runtime, self._user_id),
+            get_tenant_id(runtime, self._tenant_id),
+        )
         return None
 
-    def _restore_skills(self):
-        """从 Store 增量恢复技能到沙箱"""
+    def _restore_skills(
+        self,
+        user_id: str | None = None,
+        tenant_id: str | None = None,
+    ):
+        """从 Store 增量恢复技能到沙箱（按租户 + 用户隔离）"""
+        user_id = user_id or self._user_id
+        tenant_id = tenant_id or self._tenant_id
         try:
             # === 1. 从 store 获取技能清单（空值保护）===
-            namespace = ("persisted-skills", self._user_id)
+            namespace = ("persisted-skills", tenant_id, user_id)
             try:
                 items = self._store.search(namespace)
+                # 兼容旧数据：默认租户回退读取旧 namespace
+                if not items and tenant_id == "default":
+                    items = self._store.search(("persisted-skills", user_id))
             except Exception as e:
                 middleware_logger.error(
                     f"Failed to search persisted skills: {e}"
@@ -78,7 +98,7 @@ class UserSkillsRestoreMiddleware(AgentMiddleware):
             # 空值保护：store 返回 None 或空列表
             if not items:
                 middleware_logger.debug(
-                    f"No persisted skills for user {self._user_id}"
+                    f"No persisted skills for user {user_id}"
                 )
                 return
 
@@ -156,19 +176,19 @@ class UserSkillsRestoreMiddleware(AgentMiddleware):
 
             if restored_count > 0:
                 middleware_logger.info(
-                    f"Restored {restored_count} persisted skills for user {self._user_id} "
+                    f"Restored {restored_count} persisted skills for tenant={tenant_id} user={user_id} "
                     f"(skipped {skipped_count} unchanged)"
                 )
             elif skipped_count > 0:
                 middleware_logger.debug(
-                    f"All persisted skills up to date for {self._user_id} "
+                    f"All persisted skills up to date for tenant={tenant_id} user={user_id} "
                     f"({skipped_count} skills, 0 changes)"
                 )
 
         except Exception as e:
             # 使用 error 级别日志（技能丢失是功能性故障）
             middleware_logger.error(
-                f"Skills restore failed for user {self._user_id}: {e}",
+                f"Skills restore failed for tenant={tenant_id} user={user_id}: {e}",
                 exc_info=True,
             )
 

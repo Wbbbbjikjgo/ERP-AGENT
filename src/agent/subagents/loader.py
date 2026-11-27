@@ -290,7 +290,25 @@ def get_delegation_context_prompt(configs: list[dict]) -> str:
     
     # 如果有协议说明，组装成完整的提示词片段
     if sections:
-        return "\n## 子Agent委派上下文协议\n" + "\n".join(sections)
+        template = (
+            "\n\n### 委派消息模板（必须按此结构填写，缺字段视为不合格）\n"
+            "```\n"
+            "用户ID: <真实 user_id>\n"
+            "用户名: <真实 username>\n"
+            "当前阶段: <planning / executing / reviewing / result>\n"
+            "任务目标: <task_objective，一句话说明要做什么>\n"
+            "数据范围: <data_scope，如时间范围/分类；无则写“无”>\n"
+            "已提取数据: <extracted_data，主Agent已从对话提取的字段；无则写“无”>\n"
+            "前序结论: <prior_findings，多轮任务时传上一轮结论；无则写“无”>\n"
+            "```\n"
+            "说明：\n"
+            "1. 用户偏好（图表类型/输出格式/货币/语言）已由系统在子Agent的运行时上下文"
+            "中自动注入，委派时无需重复粘贴完整偏好；若本轮出现新偏好，请一并写明。\n"
+            "2. 子Agent返回结果必须严格遵守其输出契约（output_format），"
+            "主Agent会据此校验，缺失 section 时要求子Agent返工。\n"
+            "3. 委派前先确认任务类型（分析/订单），不要把订单写操作委派给分析子Agent。"
+        )
+        return "\n## 子Agent委派上下文协议\n" + "\n".join(sections) + template
     else:
         # 没有配置任何上下文协议，返回空字符串
         return ""

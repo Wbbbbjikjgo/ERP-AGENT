@@ -8,6 +8,17 @@ from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
 from ..env_utils import get_env
+from ..config import LLM_BASE_URL
+
+
+def _search_api_key() -> str:
+    """联网搜索依赖 DashScope 的 enable_search；非 DashScope 网关无法复用。"""
+    key = get_env("DASHSCOPE_API_KEY", "")
+    if key:
+        return key
+    if "dashscope" in (LLM_BASE_URL or "").lower():
+        return get_env("LLM_API_KEY", "")
+    return ""
 
 
 @tool
@@ -20,9 +31,12 @@ def web_search(query: str) -> str:
     Returns:
         搜索结果摘要文本.
     """
-    api_key = get_env("DASHSCOPE_API_KEY", "")
+    api_key = _search_api_key()
     if not api_key:
-        return "错误: 未配置 DASHSCOPE_API_KEY，无法执行网络搜索"
+        return (
+            "错误: 未配置联网搜索能力。web_search 依赖 DashScope 的 enable_search，"
+            "请设置 DASHSCOPE_API_KEY（当前主模型网关非 DashScope 时无法复用 LLM_API_KEY）。"
+        )
 
     try:
         # 使用通义千问的联网搜索能力

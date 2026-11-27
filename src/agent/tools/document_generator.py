@@ -23,6 +23,7 @@ from langchain_core.tools import tool
 
 from ..log_utils import agent_logger
 from ..backends.sandbox_holder import get_sandbox, has_sandbox
+from ..observability import current_tenant_id, current_user_id
 
 # 沙箱内输出目录
 SANDBOX_OUTPUT_DIR = "/workspace/output"
@@ -55,13 +56,22 @@ def generate_document(
     Returns:
         文件路径和下载链接
     """
+    format = format.lower().strip()
+
     # 生成文件名
     if not filename:
         safe_title = "".join(c if c.isalnum() or c in "-_" else "_" for c in title[:30])
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{safe_title}_{timestamp}"
-
-    format = format.lower().strip()
+    else:
+        # 允许调用方传入带扩展名的文件名，避免生成 report.md.md
+        ext_map = {
+            "markdown": ".md", "md": ".md", "html": ".html",
+            "csv": ".csv", "json": ".json", "text": ".txt", "txt": ".txt",
+        }
+        expected_ext = ext_map.get(format)
+        if expected_ext and filename.lower().endswith(expected_ext):
+            filename = filename[: -len(expected_ext)]
 
     try:
         if format == "markdown" or format == "md":

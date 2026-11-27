@@ -28,6 +28,12 @@ from datetime import datetime, timedelta
 from .custom_opensandbox import CustomOpenSandbox
 from .sandbox_setup import create_and_setup_sandbox, SandboxConfig, create_secure_sandbox
 from ..log_utils import sandbox_logger
+from ..config import (
+    SANDBOX_IDLE_TIMEOUT_MIN,
+    SANDBOX_NETWORK_MODE,
+    SANDBOX_READ_ONLY,
+    SANDBOX_WARM_POOL_SIZE,
+)
 
 
 # ============================================================
@@ -138,6 +144,20 @@ class SandboxManager:
             f"idle_timeout={idle_timeout_minutes}min)"
         )
 
+        # 后台回收闲置沙箱（生产必需，避免容器泄漏）
+        self._cleanup_thread = threading.Thread(
+            target=self._cleanup_loop, daemon=True, name="sandbox-idle-cleaner"
+        )
+        self._cleanup_thread.start()
+
+    def _cleanup_loop(self):
+        while True:
+            time.sleep(60)
+            try:
+                self.cleanup_idle_sandboxes()
+            except Exception as e:
+                sandbox_logger.warning(f"Idle sandbox cleanup failed: {e}")
+
     # ============================================================
     # 预热池管理
     # ============================================================
@@ -174,7 +194,12 @@ class SandboxManager:
         ts = int(time.time() * 1000) % 100000
         name = f"erp-sandbox-warm-{ts}"
 
-        config = SandboxConfig(name=name, runtimes=["python"])
+        config = SandboxConfig(
+            name=name,
+            runtimes=["python"],
+            read_only=SANDBOX_READ_ONLY,
+            network_mode=SANDBOX_NETWORK_MODE,
+        )
         sandbox = create_secure_sandbox(config)
         sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
 
@@ -224,6 +249,29 @@ class SandboxManager:
         sandbox_logger.info(f"No warm/cached sandbox for {user_id}, creating new")
         return self._create_for_user(user_id)
 
+    def register_sandbox(self, user_id: str, sandbox: CustomOpenSandbox) -> SandboxEntry:
+        """登记一个已存在的沙箱容器到管理器（认领态 + 持久化映射）。
+
+        用于复用外部预先创建好的容器（例如 `erp-sandbox`），
+        让健康检查、重建、销毁等生命周期能力同样生效。
+        """
+        entry = SandboxEntry(
+            sandbox=sandbox,
+            user_id=user_id,
+            state=SandboxState.CLAIMED,
+        )
+        entry.claimed_at = datetime.now()
+
+        with self._lock:
+            self._entries[entry.container_name] = entry
+            self._user_map[user_id] = entry.container_name
+
+        self._persist_to_mongodb(entry)
+        sandbox_logger.info(
+            f"Registered existing sandbox {entry.container_name} for {user_id}"
+        )
+        return entry
+
     def _claim_from_warm_pool(self, user_id: str) -> Optional[CustomOpenSandbox]:
         """从预热池中认领一个空闲容器"""
         with self._lock:
@@ -258,7 +306,12 @@ class SandboxManager:
         safe_user_id = "".join(c if c.isalnum() else "_" for c in user_id)
         name = f"erp-sandbox-{safe_user_id}-{int(time.time()) % 10000}"
 
-        config = SandboxConfig(name=name, runtimes=["python"])
+        config = SandboxConfig(
+            name=name,
+            runtimes=["python"],
+            read_only=SANDBOX_READ_ONLY,
+            network_mode=SANDBOX_NETWORK_MODE,
+        )
         sandbox = create_secure_sandbox(config)
         sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
 
@@ -490,4 +543,7 @@ class SandboxManager:
 # 全局单例
 # ============================================================
 
-sandbox_manager = SandboxManager()
+sandbox_manager = SandboxManager(
+    warm_pool_size=SANDBOX_WARM_POOL_SIZE,
+    idle_timeout_minutes=SANDBOX_IDLE_TIMEOUT_MIN,
+)

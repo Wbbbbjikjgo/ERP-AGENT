@@ -42,7 +42,8 @@ class SandboxConfig:
     read_only: bool = True
     memory_limit: str = "512m"
     cpu_limit: float = 1.0
-    network_mode: str = "bridge"          # "none" = 完全隔离, "bridge" = 受限
+    network_mode: str = "none"            # "none" = 完全隔离（生产推荐）
+    run_as_user: str = "1000:1000"        # 非 root 运行（镜像内建 uid 1000）
     tmpfs_size: str = "128m"
     drop_all_caps: bool = True
     use_seccomp: bool = True
@@ -110,8 +111,10 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
         "nano_cpus": int(config.cpu_limit * 1e9),
         "pids_limit": 256,
         "tmpfs": {
-            "/tmp": f"rw,noexec,nosuid,size={config.tmpfs_size}",
-            "/workspace": f"rw,noexec,nosuid,size=256m",
+            "/tmp": f"rw,noexec,nosuid,size={config.tmpfs_size},uid=1000,gid=1000",
+            "/workspace": "rw,noexec,nosuid,size=256m,uid=1000,gid=1000",
+            "/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
+            "/src/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
         },
     }
 
@@ -152,6 +155,7 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             detach=True,
             working_dir=config.work_dir,
             environment=environment,
+            user=config.run_as_user or None,
             **host_config_kwargs,
         )
 
@@ -178,6 +182,7 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             detach=True,
             working_dir=config.work_dir,
             environment=environment,
+            user=config.run_as_user or None,
         )
         sandbox_logger.info(
             f"Basic sandbox created (fallback): {config.name} ({container.id[:12]})"

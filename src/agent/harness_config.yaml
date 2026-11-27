@@ -17,19 +17,27 @@ phases:
 
 # 评审器配置（由 RubricMiddleware 消费）
 review:
-  max_iterations: 3          # 单次 rubric 最多评审迭代次数
+  enabled: true              # 是否启用评审回路
+  max_iterations: 2          # 单次 rubric 最多评审迭代次数
   model: null                # 使用主 LLM；可覆盖为 provider:model
+  # 仅这些任务类型触发 Review，避免简单问答被反复打回
+  task_types: [analysis, order]
 
 # 任务类型识别关键词（用于自动选择 rubric）
+# priority：动作意图权重，避免"供应商/库存"等实体词压过"分析/下单"等动作词
 task_types:
   analysis:
     keywords: [分析, 对比, 统计, 趋势, 报表, 图表, 报告, 评估]
+    priority: 10
   order:
     keywords: [下单, 采购, 订单, 新增, 修改, 审批, 创建]
+    priority: 10
   inventory:
     keywords: [库存, 入库, 出库, 盘点, 预警]
+    priority: 5
   supplier:
     keywords: [供应商, 供货, 信用]
+    priority: 4
 
 # 各任务类型的评审标准（"什么算完成"）
 rubrics:

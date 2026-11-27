@@ -2,7 +2,6 @@
 主入口：create_main_agent() + precompute_agent_context()
 DeepAgent 核心组装 — 严格遵循 Harness Engineering 架构
 """
-import os
 import io
 import tarfile
 import fnmatch
@@ -14,16 +13,26 @@ from deepagents.backends import CompositeBackend, StoreBackend, LocalShellBacken
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
     ToolCallLimitMiddleware,
+    ModelRetryMiddleware,
+    ModelFallbackMiddleware,
 )
 
 from .backends.custom_opensandbox import DockerSandboxBackend
 
 from .config import (
-    get_llm, MONGODB_URI, MONGODB_DB_NAME,
-    SKILLS_STORE_NAMESPACE, INTERRUPT_ON_TOOLS,
-    MAX_MODEL_CALLS, MAX_TOOL_CALLS,
+    APP_ENV,
+    get_llm,
+    get_fallback_llm,
+    SKILLS_STORE_NAMESPACE,
+    PREFERENCES_STORE_NAMESPACE,
+    INTERRUPT_ON_TOOLS,
+    MAX_MODEL_CALLS,
+    MAX_TOOL_CALLS,
+    LLM_MAX_RETRIES,
+    SANDBOX_MODE,
+    SANDBOX_SHARED,
 )
-from .schema import ProcurementContext
+from .schema import ProcurementContext, UserPreferences, load_user_preferences
 from .log_utils import agent_logger
 from .memory.prompts import MAIN_SYSTEM_PROMPT
 
@@ -32,6 +41,64 @@ PROJECT_ROOT = Path(__file__).parent.parent.parent
 SKILLS_DIR = PROJECT_ROOT / "src" / "skills"
 MEMORY_DIR = Path(__file__).parent / "memory"
 
+
+def _init_sandbox_backend(tenant_id: str = "default", user_id: str = "default_user"):
+    """初始化沙箱后端（SandboxManager 五态管理 + SandboxBackendProxy 热替换）。
+
+    模式由 config 控制：
+    - SANDBOX_MODE=managed：每个 tenant:user 独立容器（生产推荐）
+    - SANDBOX_MODE=existing + SANDBOX_SHARED=true：复用外部 erp-sandbox（单机/联调）
+    - SANDBOX_MODE=existing + SANDBOX_SHARED=false：从 manager 认领独立容器
+    - 无 Docker 时 dev 回退 LocalShell；prod 直接失败（fail closed）
+
+    Returns:
+        (composite_backend, middleware_sandbox, sandbox_manager, actual_sandbox)
+    """
+    from .backends.sandbox_proxy import SandboxBackendProxy
+
+    key = f"{tenant_id}:{user_id}"
+    manager = None
+    try:
+        from .backends.sandbox_manager import sandbox_manager as manager_instance
+        manager = manager_instance
+    except Exception as e:
+        agent_logger.warning(f"SandboxManager unavailable: {e}")
+
+    # 1) 联调模式：复用外部固定容器（显式开启 SANDBOX_SHARED 才走这里）
+    if SANDBOX_MODE == "existing" and SANDBOX_SHARED:
+        try:
+            actual = DockerSandboxBackend(container_name="erp-sandbox")
+            if manager is not None:
+                try:
+                    manager.register_sandbox(key, actual)
+                except Exception as reg_err:
+                    agent_logger.warning(f"Register sandbox to manager failed: {reg_err}")
+            proxy = SandboxBackendProxy(actual)
+            agent_logger.info(
+                f"Sandbox backend: shared 'erp-sandbox' (key={key})"
+            )
+            return proxy, proxy, manager, actual
+        except Exception as e:
+            agent_logger.warning(f"Existing 'erp-sandbox' unavailable ({e})")
+
+    # 2) 通过 SandboxManager 创建/认领独立容器（按 tenant:user）
+    if manager is not None:
+        try:
+            actual = manager.get_sandbox(key)
+            proxy = SandboxBackendProxy(actual)
+            agent_logger.info(
+                f"Sandbox backend: managed container={actual.container_name} (key={key})"
+            )
+            return proxy, proxy, manager, actual
+        except Exception as e:
+            agent_logger.warning(f"SandboxManager create/claim failed: {e}")
+
+    # 3) 无沙箱：dev 回退；prod fail closed
+    if APP_ENV == "prod":
+        raise RuntimeError("生产环境无法创建沙箱，拒绝降级到宿主机执行")
+    agent_logger.warning("No Docker sandbox available, falling back to LocalShell (dev only)")
+    local = LocalShellBackend(virtual_mode=True)
+    return local, None, None, None
 
 def _upload_project_to_sandbox(sandbox):
     """
@@ -95,90 +162,79 @@ def _upload_project_to_sandbox(sandbox):
 
 
 def _load_skills_prompt(skills_dir: Path) -> str:
-    """
-    手动加载所有 SKILL.md 文件内容，拼接为提示词段落。
-    解决框架内置 skills 加载器无法解析含中文/空格路径的问题。
+    """构建技能索引（只放 name/description），完整内容由 load_skill 按需加载。
+
+    这样避免把所有 SKILL.md 全量塞进 system prompt，降低 token 成本和注意力稀释。
     """
     if not skills_dir.exists():
         return ""
 
-    skill_sections = []
+    import re as _re
+
+    def _meta(text: str, key: str) -> str:
+        m = _re.search(rf"^\s*{key}\s*:\s*(.+)$", text, _re.MULTILINE)
+        return m.group(1).strip() if m else ""
+
+    entries: list[tuple[str, str, str]] = []
     for skill_md in sorted(skills_dir.rglob("SKILL.md")):
         try:
-            content = skill_md.read_text(encoding="utf-8").strip()
-            if content:
-                # 用相对路径作为技能标识
-                rel_path = str(skill_md.relative_to(skills_dir))
-                skill_sections.append(f"### Skill: {rel_path}\n{content}")
-        except Exception as e:
-            agent_logger.warning(f"Failed to load skill {skill_md}: {e}")
+            text = skill_md.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        name = _meta(text, "name") or skill_md.parent.name
+        desc = _meta(text, "description")
+        entries.append((name, desc, str(skill_md.relative_to(skills_dir))))
 
-    # 也加载独立的 .md 技能文件（非 SKILL.md）
     for md_file in sorted(skills_dir.rglob("*.md")):
         if md_file.name == "SKILL.md":
-            continue  # 已处理
+            continue
         try:
-            content = md_file.read_text(encoding="utf-8").strip()
-            if content and len(content) > 20:
-                rel_path = str(md_file.relative_to(skills_dir))
-                skill_sections.append(f"### Skill: {rel_path}\n{content}")
+            text = md_file.read_text(encoding="utf-8")
         except Exception:
-            pass
+            continue
+        name = _meta(text, "name") or md_file.stem
+        desc = _meta(text, "description")
+        entries.append((name, desc, str(md_file.relative_to(skills_dir))))
 
-    if not skill_sections:
+    if not entries:
         return ""
 
-    # 构建技能摘要列表（name + description）
-    import re as _re
-    skill_summary = []
-    for section in skill_sections:
-        name_match = _re.search(r"name: (\S+)", section)
-        desc_match = _re.search(r"description: (.+)", section)
-        name = name_match.group(1) if name_match else "?"
-        desc = desc_match.group(1) if desc_match else ""
-        if name not in ("skill-name", "str", "?"):
-            skill_summary.append(f"- **{name}**: {desc}")
-
-    summary_block = "\n".join(skill_summary) if skill_summary else ""
-
-    return (
-        "\n\n---\n\n"
-        "## 可用技能 (Skills)\n\n"
-        "以下技能已加载到沙箱 **/skills/** 目录和 **/src/skills/** 目录，可通过沙箱执行：\n\n"
-        + (summary_block + "\n\n---\n\n" if summary_block else "")
-        + "\n\n".join(skill_sections)
-    )
-
+    lines = [
+        "\n\n---\n\n",
+        "## 可用技能索引 (Skills)\n\n",
+        "技能文件已同步到沙箱 `/skills/` 与 `/src/skills/`。",
+        "命中某个技能后，必须调用 `load_skill(skill_name)` 获取完整步骤；",
+        "不要在未加载技能的情况下臆造流程。\n\n",
+    ]
+    for name, desc, rel in entries:
+        lines.append(f"- **{name}**: {desc or '（无描述）'}  `({rel})`\n")
+    return "".join(lines)
 
 async def precompute_agent_context(
     user_id: str = "default_user",
     username: str = "用户",
     store=None,
+    tenant_id: str = "default",
 ) -> ProcurementContext:
     """
     预计算 Agent 上下文
 
-    从 Store 加载用户历史偏好，构造完整的 ProcurementContext。
-    如果 Store 不可用则使用默认值。
+    使用 schema.UserPreferences 从 Store 加载用户历史偏好（namespace 来自
+    config.PREFERENCES_STORE_NAMESPACE），构造完整的 ProcurementContext。
+    如果 Store 不可用则使用默认偏好。
     """
-    preferences = {}
-
-    if store is not None:
-        try:
-            namespace = ("user-preferences", user_id)
-            items = store.search(namespace)
-            for item in items:
-                if item.key == "preferences" and isinstance(item.value, dict):
-                    preferences.update(item.value)
-            if preferences:
-                agent_logger.info(f"Loaded preferences for {user_id}: {list(preferences.keys())}")
-        except Exception as e:
-            agent_logger.warning(f"Failed to load preferences: {e}")
+    preferences = load_user_preferences(store, user_id, tenant_id)
+    if preferences != UserPreferences():
+        agent_logger.info(
+            f"Loaded preferences for tenant={tenant_id} user={user_id} "
+            f"from {PREFERENCES_STORE_NAMESPACE}: {preferences.model_dump()}"
+        )
 
     return ProcurementContext(
+        tenant_id=tenant_id,
         user_id=user_id,
         username=username,
-        preferences=preferences,
+        preferences=preferences.model_dump(),
     )
 
 
@@ -186,6 +242,7 @@ def create_main_agent(
     user_context: Optional[ProcurementContext] = None,
     checkpointer=None,
     store=None,
+    agent_registry: Optional[dict] = None,
 ):
     """
     创建主 Agent 实例
@@ -202,6 +259,8 @@ def create_main_agent(
         user_context: 用户上下文（含偏好）
         checkpointer: LangGraph checkpointer（会话持久化）
         store: LangGraph store（跨会话存储）
+        agent_registry: 可选输出字典，创建后写入 {"sandbox": 该用户沙箱句柄}，
+            供 Web 层按请求 activate/deactivate，避免并发串沙箱
 
     Returns:
         CompiledStateGraph - 可执行的 Agent 图
@@ -209,54 +268,72 @@ def create_main_agent(
     if user_context is None:
         user_context = ProcurementContext()
 
+    # 从 Store 加载该用户偏好（PREFERENCES_STORE_NAMESPACE + tenant + user，按用户隔离）
+    if store is not None and not user_context.preferences:
+        loaded_prefs = load_user_preferences(
+            store, user_context.user_id, user_context.tenant_id
+        )
+        user_context.preferences = loaded_prefs.model_dump()
+        if loaded_prefs != UserPreferences():
+            agent_logger.info(
+                f"Preferences loaded: user={user_context.user_id} "
+                f"namespace={PREFERENCES_STORE_NAMESPACE}"
+            )
+
     agent_logger.info(f"Creating main agent for user: {user_context.user_id}")
 
     # ===== 1. LLM =====
     llm = get_llm()
 
-    # ===== 2. Backend - CompositeBackend 三层路由 =====
-    # 默认后端：Docker 沙箱（代码执行隔离），连接失败时回退到 LocalShell
-    try:
-        sandbox_backend = DockerSandboxBackend(container_name="erp-sandbox")
-        agent_logger.info("Using Docker sandbox backend (erp-sandbox)")
+    # ===== 2. Backend - SandboxManager + SandboxBackendProxy + CompositeBackend =====
+    # 五态生命周期管理器负责创建/认领/缓存/重建；proxy 提供稳定句柄与热替换；
+    # 无 Docker 环境时回退 LocalShell。
+    sandbox_backend, sandbox_for_middleware, sandbox_manager, actual_sandbox = (
+        _init_sandbox_backend(user_context.tenant_id, user_context.user_id)
+    )
 
-        # ===== 沙箱初始化：创建目录 + 上传项目文件 =====
-        # ⚡ 注意：依赖包（matplotlib/numpy/pandas）在 chart_generator 中按需安装
-        # 不在初始化时阻塞安装，避免 Agent 启动超时
+    # ✅ 把该用户的沙箱登记给上层（Web 层按请求 activate，避免并发串沙箱）
+    if agent_registry is not None:
+        agent_registry["sandbox"] = sandbox_backend
+
+    # 兼容脚本/单测：在当前上下文设置沙箱（Web 请求由 agent_loader.activate 负责）
+    from .backends.sandbox_holder import set_sandbox
+    set_sandbox(sandbox_backend)
+
+    # 沙箱初始化：创建目录 + 上传项目文件（仅真实 Docker 沙箱）
+    if actual_sandbox is not None:
         try:
-            sandbox_backend.execute(
+            actual_sandbox.execute(
                 "mkdir -p /workspace/charts /workspace/output /workspace/data /skills /src/skills"
             )
-            agent_logger.info("Sandbox directories created")
-
-            # 上传整个项目文件到沙箱 /workspace/src/（1:1 开发环境）
-            _upload_project_to_sandbox(sandbox_backend)
-
-            # 将技能文件同步到常用路径，确保 agent 能通过 /src/skills/ 找到
-            sandbox_backend.execute(
+            uploaded = _upload_project_to_sandbox(actual_sandbox)
+            actual_sandbox.execute(
                 "cp -r /workspace/src/src/skills/* /src/skills/ 2>/dev/null || true"
             )
-            sandbox_backend.execute(
+            actual_sandbox.execute(
                 "cp -r /workspace/src/src/skills/* /skills/ 2>/dev/null || true"
             )
-            agent_logger.info("Skills synced to /skills/ and /src/skills/ in sandbox")
+            agent_logger.info(
+                f"Sandbox initialized (project upload={'ok' if uploaded else 'skipped'})"
+            )
         except Exception as init_err:
-            agent_logger.warning(f"Sandbox initialization error (non-fatal): {init_err}")
+            agent_logger.warning(
+                f"Sandbox initialization error (non-fatal): {init_err}"
+            )
 
-        # ✅ 注册沙箱到全局持有器，让所有工具能访问沙箱
-        from .backends.sandbox_holder import set_sandbox
-        set_sandbox(sandbox_backend)
-    except Exception as e:
-        agent_logger.warning(f"Docker sandbox unavailable ({e}), falling back to LocalShell")
-        sandbox_backend = LocalShellBackend(virtual_mode=True)
+    def _memory_namespace(rt):
+        """记忆文件按当前请求的 user_id 隔离（单例 Agent 多用户）。"""
+        try:
+            from .middlewares.runtime_utils import get_user_id
+            return (get_user_id(rt, user_context.user_id),)
+        except Exception:
+            return (user_context.user_id,)
 
     def backend_factory(rt):
         """后端工厂：根据路径路由到不同后端"""
         routes = {}
         if store is not None:
-            routes["/memories/"] = StoreBackend(
-                namespace=lambda _rt: (user_context.user_id,),
-            )
+            routes["/memories/"] = StoreBackend(namespace=_memory_namespace)
             routes["/persisted-skills/"] = StoreBackend(
                 namespace=lambda _rt: SKILLS_STORE_NAMESPACE,
             )
@@ -273,15 +350,27 @@ def create_main_agent(
     from .tools.hitl_tools import request_order_info
     from .tools.download_sandbox_file import download_sandbox_file, list_sandbox_files
     from .tools.document_generator import generate_document, generate_table_report
+    from .tools.load_skill import load_skill
 
     mcp_tools = load_mcp_tools_sync()
     custom_tools = [generate_chart, web_search, web_fetch, install_skill, request_order_info,
                     download_sandbox_file, list_sandbox_files,
-                    generate_document, generate_table_report]
+                    generate_document, generate_table_report, load_skill]
     all_tools = mcp_tools + custom_tools
 
+    # 主 Agent 不直接持有高危写工具（写操作交给子 Agent + 审批拦截）
+    from .tool_policy import (
+        ToolPolicyMiddleware,
+        main_denied_tools,
+        subagent_denied_tools,
+    )
+    all_tool_names = {t.name for t in all_tools}
+    _main_denied = main_denied_tools(all_tool_names)
+    main_tools = [t for t in all_tools if t.name not in _main_denied]
+
     agent_logger.info(
-        f"Tools loaded: {len(mcp_tools)} MCP + {len(custom_tools)} custom = {len(all_tools)} total"
+        f"Tools loaded: {len(mcp_tools)} MCP + {len(custom_tools)} custom "
+        f"= {len(all_tools)} total (main={len(main_tools)}, denied={sorted(_main_denied)})"
     )
 
     # ===== 4. 加载子Agent配置 =====
@@ -290,6 +379,29 @@ def create_main_agent(
     subagents = resolve_subagent_tools(subagent_configs, all_tools)
     # 生成委派上下文协议（注入主 Agent 提示词）
     delegation_prompt = get_delegation_context_prompt(subagent_configs)
+
+    # 为每个子Agent挂载完整中间件栈（上下文注入/技能同步/压缩/熔断），
+    # 让子Agent也能按 user_id 加载偏好，并把技能脚本同步到沙箱。
+    from .middleware_config import get_all_subagent_middlewares
+    subagent_middlewares = get_all_subagent_middlewares(
+        user_context,
+        store=store,
+        sandbox_backend=sandbox_for_middleware,
+    )
+    for spec in subagents:
+        mw = list(subagent_middlewares.get(spec.get("name")) or [])
+        allowed = {t.name for t in spec.get("tools", [])}
+        mw.append(
+            ToolPolicyMiddleware(
+                denied_tools=subagent_denied_tools(all_tool_names, allowed),
+                role=str(spec.get("name")),
+            )
+        )
+        spec["middleware"] = mw
+    agent_logger.info(
+        f"Subagent middlewares attached: {list(subagent_middlewares.keys())}"
+    )
+
 
     # ===== 5. 组装中间件栈 =====
     # 自定义中间件
@@ -313,20 +425,56 @@ def create_main_agent(
     # - FilesystemMiddleware, SkillsMiddleware, SubAgentMiddleware
     # - TodoListMiddleware, PatchToolCallsMiddleware, MemoryMiddleware
     # 我们只需添加自定义中间件 + 调用限制
+
+    # LLM 可靠性：重试 + 备用模型（未配置 fallback 时只重试）
+    model_guard = [
+        ModelRetryMiddleware(
+            max_retries=max(0, LLM_MAX_RETRIES),
+            backoff_factor=2.0,
+            initial_delay=1.0,
+            max_delay=30.0,
+            jitter=True,
+        )
+    ]
+    _fallback_llm = get_fallback_llm()
+    if _fallback_llm is not None:
+        model_guard.append(ModelFallbackMiddleware(llm, _fallback_llm))
+        agent_logger.info("LLM fallback enabled")
+
     middlewares = [
-        # --- 自定义中间件（执行顺序 1→7）---
-        SandboxHealthMiddleware(),                                    # 1. 沙箱健康检查
+        # --- 自定义中间件（执行顺序 1→8）---
+        # 1. 沙箱健康检查：注入 SandboxManager，故障时 rebuild 并热替换 proxy
+        SandboxHealthMiddleware(
+            sandbox_manager=sandbox_manager,
+            sandbox_backend=sandbox_for_middleware,
+            user_id=user_context.user_id,
+            tenant_id=user_context.tenant_id,
+        ),
         HarnessPhaseMiddleware(),                                     # 2. 阶段状态机 + rubric 注入
-        ContextInjectionMiddleware(user_context=user_context),        # 3. 用户上下文注入
-        SkillsSyncMiddleware(skills_dir=SKILLS_DIR, sandbox_backend=sandbox_backend),  # 4. 技能同步
-        UserSkillsRestoreMiddleware(store=store, user_id=user_context.user_id),  # 5. 技能恢复
+        # 3. 用户上下文注入：按 user_id 从 Store 加载偏好并注入模型 system message
+        ContextInjectionMiddleware(user_context=user_context, store=store),
+        # 4. 技能同步（传入沙箱句柄，否则无法真正写入沙箱）
+        SkillsSyncMiddleware(
+            skills_dir=SKILLS_DIR,
+            sandbox_backend=sandbox_for_middleware,
+        ),
+        # 5. 技能恢复（传入沙箱句柄，否则无法恢复持久化技能）
+        UserSkillsRestoreMiddleware(
+            store=store,
+            user_id=user_context.user_id,
+            tenant_id=user_context.tenant_id,
+            sandbox_backend=sandbox_for_middleware,
+        ),
         ToolsSummarizationMiddleware(),                               # 6. 摘要监控
-        MemoryUpdateMiddleware(store=store, user_id=user_context.user_id),      # 7. 偏好提取
+        ToolPolicyMiddleware(denied_tools=_main_denied, role="main"),  # 6.5 工具权限
+        MemoryUpdateMiddleware(store=store, user_id=user_context.user_id),      # 7. 偏好提取（按用户增量）
         SandboxCircuitBreakerMiddleware(failure_threshold=3, recovery_timeout=60),  # 8. 熔断器
         # --- Harness 评审器（RubricMiddleware）---
         # 收到 rubric 后，grader 子Agent 结构化产出 satisfied/needs_revision/failed，
         # needs_revision 时自动打回模型重做，形成真实 Review 回路（非 prompt 软约束）
         RubricMiddleware(model=llm, max_iterations=_review_max_iterations),
+        # --- LLM 重试 / 备用模型 ---
+        *model_guard,
         # --- 框架内置中间件（调用限制）---
         ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS),          # 模型调用上限
         ToolCallLimitMiddleware(run_limit=MAX_TOOL_CALLS),            # 工具调用上限
@@ -354,7 +502,7 @@ def create_main_agent(
     # ✅ Skills 通过 _load_skills_prompt 注入 system_prompt + SkillsSyncMiddleware 同步到沙箱
     agent = create_deep_agent(
         model=llm,
-        tools=all_tools,
+        tools=main_tools,
         system_prompt=system_prompt,
         middleware=middlewares,
         subagents=subagents if subagents else None,
@@ -368,7 +516,7 @@ def create_main_agent(
     )
 
     agent_logger.info(
-        f"Main agent created: {len(all_tools)} tools, "
+        f"Main agent created: {len(main_tools)} tools, "
         f"{len(subagents)} subagents, {len(middlewares)} middlewares"
     )
     return agent
