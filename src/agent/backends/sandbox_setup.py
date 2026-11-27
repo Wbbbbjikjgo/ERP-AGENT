@@ -19,7 +19,7 @@ from typing import Optional
 
 from .custom_opensandbox import CustomOpenSandbox
 from ..log_utils import sandbox_logger
-from ..config import SANDBOX_WORK_DIR, SANDBOX_IMAGE
+from ..config import APP_ENV, SANDBOX_WORK_DIR, SANDBOX_IMAGE
 
 # 项目根目录（用于定位本地文件同步到沙箱）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -44,6 +44,7 @@ class SandboxConfig:
     cpu_limit: float = 1.0
     network_mode: str = "none"            # "none" = 完全隔离（生产推荐）
     run_as_user: str = "1000:1000"        # 非 root 运行（镜像内建 uid 1000）
+    runtime: str = ""                     # 容器运行时：runsc=gVisor，空=默认 runc
     tmpfs_size: str = "128m"
     drop_all_caps: bool = True
     use_seccomp: bool = True
@@ -156,6 +157,7 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             working_dir=config.work_dir,
             environment=environment,
             user=config.run_as_user or None,
+            runtime=config.runtime or None,
             **host_config_kwargs,
         )
 
@@ -183,6 +185,16 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             working_dir=config.work_dir,
             environment=environment,
             user=config.run_as_user or None,
+            runtime=config.runtime or None,
+            network_mode=config.network_mode,
+            read_only=config.read_only,
+            # 基础回退也要保证 /workspace 对非 root 用户可写（否则图表无法生成）
+            tmpfs={
+                "/tmp": f"rw,noexec,nosuid,size={config.tmpfs_size},uid=1000,gid=1000",
+                "/workspace": "rw,noexec,nosuid,size=256m,uid=1000,gid=1000",
+                "/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
+                "/src/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
+            },
         )
         sandbox_logger.info(
             f"Basic sandbox created (fallback): {config.name} ({container.id[:12]})"

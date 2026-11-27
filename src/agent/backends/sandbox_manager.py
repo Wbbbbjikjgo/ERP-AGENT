@@ -29,10 +29,19 @@ from .custom_opensandbox import CustomOpenSandbox
 from .sandbox_setup import create_and_setup_sandbox, SandboxConfig, create_secure_sandbox
 from ..log_utils import sandbox_logger
 from ..config import (
+    SANDBOX_IMAGE,
+    SANDBOX_READ_ONLY,
+    SANDBOX_NETWORK_MODE,
+    SANDBOX_RUNTIME,
+    SANDBOX_WARM_POOL_SIZE,
+    SANDBOX_IDLE_TIMEOUT_MIN,
+)
+from ..config import (
     SANDBOX_IDLE_TIMEOUT_MIN,
     SANDBOX_NETWORK_MODE,
     SANDBOX_READ_ONLY,
     SANDBOX_WARM_POOL_SIZE,
+    SANDBOX_RUNTIME,
 )
 
 
@@ -115,7 +124,7 @@ class SandboxManager:
 
     _instance: Optional['SandboxManager'] = None
 
-    def __new__(cls):
+    def __new__(cls, *args, **kwargs):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
@@ -199,6 +208,7 @@ class SandboxManager:
             runtimes=["python"],
             read_only=SANDBOX_READ_ONLY,
             network_mode=SANDBOX_NETWORK_MODE,
+            runtime=SANDBOX_RUNTIME,
         )
         sandbox = create_secure_sandbox(config)
         sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
@@ -311,6 +321,7 @@ class SandboxManager:
             runtimes=["python"],
             read_only=SANDBOX_READ_ONLY,
             network_mode=SANDBOX_NETWORK_MODE,
+            runtime=SANDBOX_RUNTIME,
         )
         sandbox = create_secure_sandbox(config)
         sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")

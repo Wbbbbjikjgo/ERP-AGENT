@@ -99,6 +99,7 @@ SANDBOX_IDLE_TIMEOUT_MIN = get_env_int("SANDBOX_IDLE_TIMEOUT_MIN", 30)
 SANDBOX_WARM_POOL_SIZE = get_env_int("SANDBOX_WARM_POOL_SIZE", 2)
 SANDBOX_NETWORK_MODE = get_env("SANDBOX_NETWORK_MODE", "none")
 SANDBOX_PREWARM = _get_env_bool("SANDBOX_PREWARM", False)
+SANDBOX_RUNTIME = get_env("SANDBOX_RUNTIME", "")
 
 # ============ Store 命名空间 ============
 SKILLS_STORE_NAMESPACE = ("persisted-skills",)
@@ -114,6 +115,8 @@ MAX_AGENTS_CACHE = get_env_int("MAX_AGENTS_CACHE", 32)
 METRICS_ENABLED = _get_env_bool("METRICS_ENABLED", True)
 ASYNC_PREFERENCE = _get_env_bool("ASYNC_PREFERENCE", True)
 IDEMPOTENCY_REQUIRED = _get_env_bool("IDEMPOTENCY_REQUIRED", True)
+# Redis 异步队列/分布式限流（生产推荐；为空时回退进程内实现）
+REDIS_URL = get_env("REDIS_URL", "")
 
 # ============ 中断配置 ============
 INTERRUPT_ON_TOOLS = {

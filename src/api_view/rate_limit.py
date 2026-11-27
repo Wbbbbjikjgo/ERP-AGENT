@@ -1,9 +1,9 @@
 """
 租户/用户级令牌桶限流。
 
-- 按 `tenant:user` 维度限流，避免单个用户打爆 LLM/ERP
-- 默认 RPM/Burst 来自 config
-- 通过 FastAPI 依赖使用：`dependencies=[Depends(rate_limit_dependency)]`
+- 按 `tenant:user` 维度限流
+- 有 REDIS_URL 时使用 Redis 令牌桶（多实例共享），否则回退进程内限流
+- Redis 故障时自动降级本地限流，保证可用性
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, status
 
-from ..agent.config import RATE_LIMIT_BURST, RATE_LIMIT_RPM
+from ..agent.config import RATE_LIMIT_BURST, RATE_LIMIT_RPM, REDIS_URL
 from .security import Identity, get_identity
 
 
@@ -51,12 +51,8 @@ class TokenBucketLimiter:
                 allowed = False
                 retry_after = (1.0 - bucket.tokens) / self._rate_per_sec
 
-            # 周期性清理闲置 key，避免内存泄漏
             if now - self._last_cleanup > 300:
-                stale = [
-                    k for k, b in self._buckets.items()
-                    if now - b.last_refill > 600
-                ]
+                stale = [k for k, b in self._buckets.items() if now - b.last_refill > 600]
                 for k in stale:
                     self._buckets.pop(k, None)
                 self._last_cleanup = now
@@ -64,11 +60,70 @@ class TokenBucketLimiter:
             return allowed, retry_after
 
 
-_limiter = TokenBucketLimiter(RATE_LIMIT_RPM, RATE_LIMIT_BURST)
+class RedisTokenBucketLimiter:
+    """Redis 版令牌桶（Lua 原子执行，多实例共享）。"""
+
+    _LUA = """
+local key = KEYS[1]
+local rate = tonumber(ARGV[1])
+local cap = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+local data = redis.call('HMGET', key, 'tokens', 'ts')
+local tokens = tonumber(data[1])
+local ts = tonumber(data[2])
+if tokens == nil then tokens = cap end
+if ts == nil then ts = now end
+tokens = math.min(cap, tokens + math.max(0, now - ts) * rate)
+local allowed = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
+end
+redis.call('HMSET', key, 'tokens', tokens, 'ts', now)
+redis.call('EXPIRE', key, 120)
+return allowed
+"""
+
+    def __init__(self, url: str, rpm: int, burst: int):
+        import redis  # 延迟导入；未安装时上层回退本地限流
+
+        self._client = redis.Redis.from_url(
+            url, decode_responses=True, socket_timeout=1, protocol=2
+        )
+        self._rate_per_sec = max(1, rpm) / 60.0
+        self._capacity = max(1, burst)
+        self._script = self._client.register_script(self._LUA)
+
+    def allow(self, key: str) -> tuple[bool, float]:
+        allowed = self._script(
+            keys=[f"agent:rate:{key}"],
+            args=[self._rate_per_sec, self._capacity, time.time()],
+        )
+        if int(allowed) == 1:
+            return True, 0.0
+        return False, 1.0 / self._rate_per_sec
+
+
+_local_limiter = TokenBucketLimiter(RATE_LIMIT_RPM, RATE_LIMIT_BURST)
+_redis_limiter = None
+if REDIS_URL:
+    try:
+        _redis_limiter = RedisTokenBucketLimiter(REDIS_URL, RATE_LIMIT_RPM, RATE_LIMIT_BURST)
+    except Exception:
+        _redis_limiter = None
+
+
+def _allow(key: str) -> tuple[bool, float]:
+    if _redis_limiter is not None:
+        try:
+            return _redis_limiter.allow(key)
+        except Exception:
+            pass
+    return _local_limiter.allow(key)
 
 
 async def rate_limit_dependency(identity: Identity = Depends(get_identity)) -> Identity:
-    allowed, retry_after = _limiter.allow(identity.key)
+    allowed, retry_after = _allow(identity.key)
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -78,5 +133,5 @@ async def rate_limit_dependency(identity: Identity = Depends(get_identity)) -> I
     return identity
 
 
-def get_limiter() -> TokenBucketLimiter:
-    return _limiter
+def get_limiter() -> TokenBucketLimiter | None:
+    return _redis_limiter or _local_limiter

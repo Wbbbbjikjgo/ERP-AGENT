@@ -10,6 +10,8 @@ MCP 工具加载模块
 import asyncio
 import time
 from typing import List
+
+import httpx
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
@@ -22,6 +24,20 @@ from ..config import (
     MCP_TIMEOUT,
 )
 from ..log_utils import mcp_logger
+from ..observability import trace_headers
+
+
+def _trace_http_client(headers=None, timeout=None, auth=None, **kwargs):
+    """为每次 MCP 会话注入当前请求的 trace/tenant/user header。"""
+    merged = dict(headers or {})
+    merged.update(trace_headers())
+    return httpx.AsyncClient(
+        headers=merged,
+        timeout=timeout,
+        auth=auth,
+        follow_redirects=True,
+        **kwargs,
+    )
 
 # 重试配置
 MAX_RETRIES = 3
@@ -51,19 +67,34 @@ async def load_mcp_tools(force_refresh: bool = False) -> List[BaseTool]:
         if time.time() - _cache_time < CACHE_TTL:
             return _cached_tools
 
-    mcp_logger.info(f"Connecting to MCP Server: {MCP_SSE_URL}")
+    use_streamable = MCP_TRANSPORT == "streamable-http"
+    endpoint = MCP_STREAMABLE_URL if use_streamable else MCP_SSE_URL
+    static_headers = (
+        {"Authorization": f"Bearer {MCP_AUTH_TOKEN}"} if MCP_AUTH_TOKEN else {}
+    )
+    mcp_logger.info(
+        f"Connecting to MCP Server: {endpoint} (transport={MCP_TRANSPORT})"
+    )
 
     last_error = None
     for attempt in range(MAX_RETRIES):
         try:
-            client = MultiServerMCPClient(
-                {
-                    "erp": {
-                        "url": MCP_SSE_URL,
-                        "transport": "sse",
-                    }
+            if use_streamable:
+                connection = {
+                    "transport": "streamable_http",
+                    "url": endpoint,
+                    "headers": static_headers,
+                    "timeout": MCP_TIMEOUT,
+                    "httpx_client_factory": _trace_http_client,
                 }
-            )
+            else:
+                connection = {
+                    "transport": "sse",
+                    "url": endpoint,
+                    "headers": static_headers,
+                    "httpx_client_factory": _trace_http_client,
+                }
+            client = MultiServerMCPClient({"erp": connection})
 
             tools = await client.get_tools()
 

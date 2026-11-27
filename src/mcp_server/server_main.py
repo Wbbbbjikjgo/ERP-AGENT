@@ -27,6 +27,8 @@ from src.mcp_server.server_config import (
     MCP_STREAMABLE_PATH,
     MCP_AUTH_TOKEN,
 )
+from src.mcp_server import trace as mcp_trace
+from src.agent.log_utils import mcp_logger
 from src.mcp_server.tools.suppliers_tools import register_supplier_tools
 from src.mcp_server.tools.parts_tools import register_parts_tools
 from src.mcp_server.tools.order_tools import register_order_tools
@@ -56,11 +58,37 @@ class InternalTokenMiddleware(Middleware):
         return await call_next(context)
 
 
+class TraceMiddleware(Middleware):
+    """把 Web 端传入的 traceId/tenant/user 注入 MCP 上下文，再透传给 Java ERP。"""
+
+    async def on_request(self, context, call_next):
+        try:
+            raw = get_http_headers(
+                include={"x-request-id", "x-tenant-id", "x-user-id"}
+            ) or {}
+            headers = {str(k).lower(): v for k, v in dict(raw).items()}
+        except Exception:
+            headers = {}
+        mcp_trace.bind(
+            headers.get("x-request-id", ""),
+            headers.get("x-tenant-id", ""),
+            headers.get("x-user-id", ""),
+        )
+        trace_id = headers.get("x-request-id", "")
+        if trace_id:
+            mcp_logger.info(
+                f"MCP request trace={trace_id} tenant={headers.get('x-tenant-id','')} "
+                f"user={headers.get('x-user-id','')}"
+            )
+        return await call_next(context)
+
+
 # 创建 MCP Server 实例
 mcp = FastMCP(
     name="ERP-Procurement-MCP",
     instructions="摩托车零部件采购管理系统 MCP 网关，提供供应商、零部件、订单、库存查询和管理能力。",
 )
+mcp.add_middleware(TraceMiddleware())
 if MCP_AUTH_TOKEN:
     mcp.add_middleware(InternalTokenMiddleware(MCP_AUTH_TOKEN))
 
