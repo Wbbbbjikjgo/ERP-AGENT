@@ -123,6 +123,25 @@ export function useChat() {
           setPhaseLabel(event.label);
           break;
 
+        case "review_result":
+          if (event.verdict === "satisfied") {
+            setPhaseLabel("✅ 评审通过");
+          } else if (event.verdict === "needs_revision") {
+            setPhaseLabel("🔁 评审未通过，正在修订");
+          } else {
+            setPhaseLabel(`评审结果：${event.verdict}`);
+          }
+          break;
+
+        case "revision":
+          // 评审未通过：丢弃当前草稿，等待修订稿，避免草稿与修订稿拼接
+          assistantMsgRef.current = "";
+          toolCallsRef.current = [];
+          currentToolIdRef.current = "";
+          setPhaseLabel("🔁 评审未通过，正在修订...");
+          updateAssistantMessage();
+          break;
+
         case "todo_update": {
           // 新格式：后端直接发送 todos 数组
           if (event.todos && Array.isArray(event.todos)) {

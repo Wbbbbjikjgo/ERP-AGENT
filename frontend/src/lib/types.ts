@@ -61,6 +61,21 @@ export interface SSEPhaseEvent {
   label: string;
 }
 
+export interface SSEReviewResultEvent {
+  type: "review_result";
+  verdict: string;
+  explanation?: string;
+  criteria?: { name?: string; passed?: boolean; gap?: string }[];
+  iteration?: number;
+}
+
+export interface SSERevisionEvent {
+  type: "revision";
+  verdict: string;
+  iteration?: number;
+  explanation?: string;
+}
+
 export type SSEEvent =
   | SSETokenEvent
   | SSEToolStartEvent
@@ -71,7 +86,9 @@ export type SSEEvent =
   | SSEDoneEvent
   | SSEThinkingEvent
   | SSETodoUpdateEvent
-  | SSEPhaseEvent;
+  | SSEPhaseEvent
+  | SSEReviewResultEvent
+  | SSERevisionEvent;
 
 // ===== 中断数据 =====
 export interface InterruptData {
