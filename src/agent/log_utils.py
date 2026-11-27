@@ -2,13 +2,16 @@
 日志工具模块
 结构化日志配置，按模块分 logger
 """
+import json
 import logging
 import sys
 from datetime import datetime
 
+from .observability import current_tenant_id, current_trace_id, current_user_id
+
 
 class JSONFormatter(logging.Formatter):
-    """JSON 格式日志"""
+    """JSON 格式日志（自动附加 traceId / tenant / user，便于全链路归因）"""
 
     def format(self, record):
         log_entry = {
@@ -17,9 +20,18 @@ class JSONFormatter(logging.Formatter):
             "module": record.name,
             "message": record.getMessage(),
         }
+        trace_id = current_trace_id()
+        tenant_id = current_tenant_id()
+        user_id = current_user_id()
+        if trace_id:
+            log_entry["trace_id"] = trace_id
+        if tenant_id:
+            log_entry["tenant_id"] = tenant_id
+        if user_id:
+            log_entry["user_id"] = user_id
         if record.exc_info:
             log_entry["exception"] = self.formatException(record.exc_info)
-        return str(log_entry)
+        return json.dumps(log_entry, ensure_ascii=False, default=str)
 
 
 def get_logger(name: str) -> logging.Logger:

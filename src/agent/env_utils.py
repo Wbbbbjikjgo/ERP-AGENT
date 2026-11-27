@@ -15,7 +15,7 @@ def load_env():
     if env_file.exists():
         load_dotenv(env_file, override=True)
     else:
-        print(f"⚠️ .env file not found at {env_file}")
+        print(f"[WARN] .env file not found at {env_file}")
 
 
 def get_env(key: str, default: str = None) -> str:
