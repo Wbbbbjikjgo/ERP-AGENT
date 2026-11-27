@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: erp-agent
+spec:
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: erp-agent
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: registry.example.com/erp-agent-web:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: erp-agent-config
+            - secretRef:
+                name: erp-agent-secret
+          env:
+            # 通过 Pod 内的 DinD sidecar 创建用户沙箱
+            - name: DOCKER_HOST
+              value: "tcp://127.0.0.1:2375"
+          volumeMounts:
+            - name: downloads
+              mountPath: /app/src/download
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+
+        # ⚠️ DinD 仅作为过渡方案：生产更高安全等级应替换为独立 gVisor/microVM
+        # 沙箱服务（例如 sandbox-agent），不要把 privileged 容器当作最终安全边界。
+        - name: dind
+          image: docker:24-dind
+          securityContext:
+            privileged: true
+          env:
+            - name: DOCKER_TLS_CERTDIR
+              value: ""
+          args: ["--host=tcp://0.0.0.0:2375", "--host=unix:///var/run/docker.sock"]
+          volumeMounts:
+            - name: dind-storage
+              mountPath: /var/lib/docker
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+
+      volumes:
+        - name: downloads
+          persistentVolumeClaim:
+            claimName: erp-agent-downloads
+        - name: dind-storage
+          emptyDir: {}

@@ -1,0 +1,7 @@
+# 前置：节点已安装 gVisor（runsc）并注册到 containerd/CRI
+# 用法：把沙箱服务 Pod 的 runtimeClassName 设为 gvisor
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc

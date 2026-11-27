@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: erp-agent-config
+  namespace: erp-agent
+data:
+  APP_ENV: "prod"
+  AUTH_MODE: "jwt"
+  JWT_TTL_SECONDS: "3600"
+  DEFAULT_TENANT: "default"
+  ALLOWED_ORIGINS: "https://your-frontend.example.com"
+
+  LLM_BASE_URL: "https://api.deepseek.com/v1"
+  LLM_MODEL: "deepseek-chat"
+  LLM_TIMEOUT: "60"
+  LLM_MAX_RETRIES: "2"
+
+  MONGODB_URI: "mongodb://mongo:27017"
+  MONGODB_DB_NAME: "erp_agent"
+
+  ERP_BASE_URL: "http://47.92.108.163:8081"
+
+  MCP_SERVER_URL: "http://mcp:9000"
+  MCP_TRANSPORT: "streamable-http"
+  MCP_STREAMABLE_PATH: "/mcp"
+
+  SANDBOX_MODE: "managed"
+  SANDBOX_SHARED: "false"
+  SANDBOX_READ_ONLY: "true"
+  SANDBOX_NETWORK_MODE: "none"
+  # 推送到镜像仓库后的沙箱镜像地址
+  SANDBOX_IMAGE: "registry.example.com/erp-sandbox-runtime:latest"
+  # 安装 gVisor 后可设为 runsc
+  SANDBOX_RUNTIME: ""
+  SANDBOX_WARM_POOL_SIZE: "2"
+  SANDBOX_IDLE_TIMEOUT_MIN: "30"
+
+  REDIS_URL: "redis://redis:6379/0"
+  RATE_LIMIT_RPM: "120"
+  RATE_LIMIT_BURST: "30"
+  METRICS_ENABLED: "true"
+  ASYNC_PREFERENCE: "true"
+  IDEMPOTENCY_REQUIRED: "true"
+  IDEMPOTENCY_TTL_SECONDS: "86400"
