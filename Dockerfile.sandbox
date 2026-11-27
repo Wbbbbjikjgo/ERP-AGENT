@@ -1,0 +1,12 @@
+# 运行时代码沙箱镜像：预装分析依赖，避免运行期 pip install
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN pip install --no-cache-dir matplotlib pandas numpy requests beautifulsoup4 lxml markdownify
+
+WORKDIR /workspace
+RUN mkdir -p /workspace/charts /workspace/output /workspace/data /skills /src/skills
+
+CMD ["sleep", "infinity"]

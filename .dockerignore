@@ -1,0 +1,12 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+frontend/node_modules
+frontend/.next
+src/download
+.env
+tests
+evals/report.json
+README.md
+PYTHON_BACKEND_GUIDE.md

@@ -1,0 +1,86 @@
+version: "3.9"
+
+# 生产部署示例：
+# 1) docker build -f Dockerfile.sandbox -t erp-sandbox-runtime:latest .
+# 2) 修改 .env / 环境变量（JWT_SECRET、MCP_AUTH_TOKEN、ERP_BASE_URL 等）
+# 3) docker compose up -d
+#
+# 说明：web 使用 SANDBOX_MODE=managed 时需要访问 Docker daemon 创建沙箱容器，
+# 因此挂载 /var/run/docker.sock。生产更推荐把沙箱做成独立服务（K8s Job / gVisor / Firecracker），
+# 不要让主应用直接持有宿主机 Docker 权限。
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+    restart: unless-stopped
+    environment:
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB_NAME: erp_agent
+      ERP_BASE_URL: ${ERP_BASE_URL}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 9000
+      MCP_TRANSPORT: streamable-http
+      MCP_STREAMABLE_PATH: /mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
+      IDEMPOTENCY_REQUIRED: "true"
+    ports:
+      - "9000:9000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: prod
+      AUTH_MODE: jwt
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_TTL_SECONDS: ${JWT_TTL_SECONDS:-3600}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB_NAME: erp_agent
+      MCP_SERVER_URL: http://mcp:9000
+      MCP_TRANSPORT: streamable-http
+      MCP_STREAMABLE_PATH: /mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_BASE_URL: ${LLM_BASE_URL}
+      LLM_MODEL: ${LLM_MODEL}
+      SANDBOX_MODE: managed
+      SANDBOX_SHARED: "false"
+      SANDBOX_IMAGE: erp-sandbox-runtime:latest
+      SANDBOX_READ_ONLY: "true"
+      IDEMPOTENCY_REQUIRED: "true"
+      RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-120}
+      METRICS_ENABLED: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      # 仅单机 compose 示例；生产请改为远程沙箱服务，避免暴露 Docker socket
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+
+volumes:
+  mongo_data:
