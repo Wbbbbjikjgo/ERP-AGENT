@@ -89,11 +89,32 @@ src/
 │       ├── order_tools.py             # 订单工具(7个)
 │       └── inventory_tools.py         # 库存工具(6个)
 │
-├── skills/                            # 技能文件（文件夹级，9个skill）
-│   ├── main/skill-management/         # 技能管理
+├── skills/                            # 技能文件（文件夹级，9个SKILL.md + 1个根级技能文件）
+│   ├── main/
+│   │   └── skill-management/          # 技能管理（SKILL.md + download_skill.py）
 │   ├── procurement/                   # 采购技能集（8个子skill）
+│   │   ├── chart_params.md            # 图表参数速查表
+│   │   ├── inventory-optimizer/       # 库存优化（SKILL.md）
+│   │   ├── price-comparison/          # 价格对比（SKILL.md）
+│   │   ├── procurement-analysis/      # 采购分析5步流程（SKILL.md）
+│   │   ├── report-generator/          # 报告生成（SKILL.md）
+│   │   ├── supplier-analysis/         # 供应商分析（SKILL.md）
+│   │   ├── supplier-price-urls/       # 供应商报价URL映射（SKILL.md）
+│   │   ├── web-content-fetcher/       # HTML转Markdown（SKILL.md + fetcher.py）
+│   │   └── web-scraper/               # 网页抓取（SKILL.md + scraper.py）
 │   └── pdf-image-text-extractor.md    # PDF提取技能
+│
+├── test/                              # 测试用例（开发/联调阶段使用）
+│   ├── agent_test.py                  # 端到端 Agent 测试
+│   ├── test_all_tools.py              # 自定义工具单元测试
+│   └── test_mcp.py                    # MCP Server 连接测试
+│
+└── download/                          # 运行时输出目录（图表/文档下载）
+    ├── chart_*.png                    # 生成的图表
+    └── *.md                           # 生成的文档
 ```
+
+> 说明：`src/` 下各 Python 包（`agent`、`api_view`、`mcp_server`、`test` 等）均含 `__init__.py`；`download/` 为运行时输出目录，不属于源码。
 
 ### 1.4 四层架构图
 
@@ -4855,6 +4876,296 @@ async def health():
 
 ---
 
+## 第11章 — 测试用例
+
+> `src/test/` 提供三类测试脚本，用于在本地快速验证各层是否正常。它们不属于运行时链路，而是开发/联调阶段的验证工具。
+
+### 11.1 `src/test/agent_test.py` — 端到端 Agent 测试（117行）
+
+**作用**：模拟完整对话流程，验证 Agent 创建、简单问答、供应商查询、库存预警四项核心能力。
+
+```python
+"""
+端到端 Agent 测试
+模拟完整对话流程，验证 Agent 核心功能
+"""
+import asyncio, sys, os
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from agent.env_utils import load_env
+load_env()  # 加载 .env（API Key / ERP 地址等）
+
+
+async def test_agent_creation():
+    """测试 Agent 创建"""
+    from agent.schema import ProcurementContext
+    from agent.main_agent import create_main_agent
+
+    ctx = ProcurementContext(user_id="test-e2e", username="端到端测试", preferences={})
+    agent = create_main_agent(user_context=ctx)
+    print(f"    Agent 类型: {type(agent).__name__}")
+    return agent
+
+
+async def test_simple_query(agent):
+    """测试简单查询（不触发工具的多轮对话）"""
+    config = {"configurable": {"thread_id": "test-e2e-001"}}
+    result = await agent.ainvoke(
+        {"messages": [{"role": "user", "content": "你好，请介绍一下你的功能"}]},
+        config=config,
+    )
+    ...
+
+
+async def test_supplier_query(agent):
+    """测试供应商查询（触发 MCP 工具链路）"""
+    ...
+
+
+async def test_inventory_warning(agent):
+    """测试库存预警（触发 inventory_warning 工具）"""
+    ...
+
+
+async def main():
+    agent = await test_agent_creation()
+    await test_simple_query(agent)
+    await test_supplier_query(agent)
+    await test_inventory_warning(agent)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+**前置条件**：MCP Server（:9000）与 MongoDB（:27017）已启动；否则 Agent 创建或工具调用会失败（脚本内已用 try/except 做友好提示）。
+
+---
+
+### 11.2 `src/test/test_all_tools.py` — 工具单元测试（118行）
+
+**作用**：逐个验证自定义工具、数据模型与子Agent 配置加载是否正常。
+
+| 测试函数 | 验证对象 |
+|----------|----------|
+| `test_schema()` | `ProcurementContext` / `ChatRequest` 数据模型 |
+| `test_subagent_loader()` | `load_subagent_configs()` 读取 YAML 子Agent 配置 |
+| `test_chart_generator()` | `generate_chart` 图表生成工具 |
+| `test_web_search()` | `web_search` 网络搜索工具 |
+| `test_mcp_tools()` | `load_mcp_tools_sync()` 加载 MCP 工具（需 MCP Server） |
+
+```python
+async def test_chart_generator():
+    """测试图表生成工具"""
+    from agent.tools.chart_generator import generate_chart
+
+    result = await generate_chart.ainvoke({
+        "chart_type": "bar",
+        "data": '[{"name": "供应商A", "value": 100}, {"name": "供应商B", "value": 150}]',
+        "title": "测试柱状图",
+        "x_field": "name",
+        "y_field": "value",
+    })
+    print(f"    结果: {str(result)[:150]}")
+
+
+async def test_mcp_tools():
+    """测试 MCP 工具加载（需先启动 MCP Server）"""
+    from agent.tools.mcp_client import load_mcp_tools_sync
+    tools = load_mcp_tools_sync()
+    print(f"    加载了 {len(tools)} 个MCP工具")
+```
+
+**设计要点**：`main()` 中先跑不依赖外部服务的模型/配置测试，再对需要 MCP、沙箱的测试用 `try/except` 包裹，保证部分失败不影响其余用例。
+
+---
+
+### 11.3 `src/test/test_mcp.py` — MCP Server 连接测试（69行）
+
+**作用**：验证 MCP Server 是否正常运行，并通过 `MultiServerMCPClient` 实际调用工具。
+
+```python
+async def test_mcp_connection():
+    """测试 MCP Server 连接和工具调用"""
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    mcp_url = os.getenv("MCP_SERVER_URL", "http://localhost:9000")
+    print(f"[1] 连接 MCP Server: {mcp_url}/sse")
+
+    client = MultiServerMCPClient({
+        "erp": {"url": f"{mcp_url}/sse", "transport": "sse"}
+    })
+    try:
+        tools = await client.get_tools()          # 获取全部工具 schema
+        for t in tools:
+            print(f"    - {t.name}: {t.description[:50]}...")
+
+        # 依次测试 supplier / inventory / part 三类工具
+        supplier_tool = next((t for t in tools if "supplier" in t.name), None)
+        if supplier_tool:
+            result = await supplier_tool.ainvoke({"name": ""})
+            print(f"    结果: {str(result)[:200]}")
+    finally:
+        await client.close()
+```
+
+**与其他模块的关系**：与 `src/agent/tools/mcp_client.py` 使用相同的 SSE 连接方式，因此该测试通过即证明 Agent 的 MCP 工具链路可用。
+
+---
+
+## 第12章 — Skills 技能文件与脚本
+
+> `src/skills/` 采用"文件夹级技能"组织方式：每个技能目录至少包含一个带 YAML frontmatter 的 `SKILL.md`；需要执行代码的技能再附带 `.py` 脚本，由 `SKILL.md` 指导 Agent 在沙箱内调用。
+
+### 12.1 技能清单与 `SKILL.md` 规范
+
+`SKILL.md` 的 frontmatter 必须包含 `name` / `description` / `scope` 三个字段（`download_skill.py` 会做校验）：
+
+```yaml
+---
+name: web-scraper
+description: 网页抓取技能 - 在沙箱内抓取指定URL的网页内容
+scope: procurement
+version: 1.0.0
+---
+```
+
+| 技能 | 目录 | 说明 |
+|------|------|------|
+| `skill-management` | `main/skill-management/` | 下载、创建、测试、分配技能的完整流程 |
+| `inventory-optimizer` | `procurement/inventory-optimizer/` | 安全库存计算和补货建议 |
+| `price-comparison` | `procurement/price-comparison/` | 供应商报价比价分析 |
+| `procurement-analysis` | `procurement/procurement-analysis/` | 采购分析5步流程（供应商/零部件/库存深度分析+可视化） |
+| `report-generator` | `procurement/report-generator/` | 自动生成采购分析报告 |
+| `supplier-analysis` | `procurement/supplier-analysis/` | 深度供应商数据分析和对比 |
+| `supplier-price-urls` | `procurement/supplier-price-urls/` | 各供应商在线报价系统地址映射 |
+| `web-content-fetcher` | `procurement/web-content-fetcher/` | HTML 转 Markdown（`SKILL.md` + `fetcher.py`） |
+| `web-scraper` | `procurement/web-scraper/` | 沙箱内网页抓取（`SKILL.md` + `scraper.py`） |
+| `pdf-image-text-extractor` | `skills/pdf-image-text-extractor.md` | 根级单文件技能：PDF/图片文本提取 |
+
+**加载方式**：`main_agent.py` 的 `_load_skills_prompt()` 会 `rglob("SKILL.md")` 读取全部技能内容，拼接到 system prompt（绕过框架中文路径 bug）；`SkillsSyncMiddleware` 负责把技能文件增量同步到沙箱 `/skills/`。
+
+### 12.2 `src/skills/procurement/chart_params.md` — 图表参数速查表（74行）
+
+**作用**：面向 Agent 的 `generate_chart` 工具参数速查文档，列出图表类型与字段约定，减少工具调用出错。
+
+```markdown
+# 图表参数速查表
+
+## generate_chart 工具参数
+
+generate_chart(
+  chart_type: str,    # 图表类型（见下表）
+  data: list[dict],   # 数据列表
+  title: str,         # 图表标题
+  x_field: str,       # X轴字段名
+  y_field: str,       # Y轴字段名
+  series_field: str,  # 系列字段（分组/多线时用）
+  filename: str       # 输出文件名（不含路径）
+)
+```
+
+### 12.3 `src/skills/procurement/web-content-fetcher/fetcher.py` — HTML 转 Markdown（105行，沙箱内执行）
+
+**作用**：抓取网页并转换为结构化 Markdown，供分析类技能使用。脚本会先尝试导入依赖，缺失时自动 `pip install`。
+
+```python
+def fetch_as_markdown(url: str, max_length: int = 8000) -> str:
+    """获取网页并转换为Markdown"""
+    headers = {"User-Agent": "Mozilla/5.0 ..."}
+    response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    response.encoding = response.apparent_encoding
+
+    soup = BeautifulSoup(response.text, "lxml")
+    # 移除脚本/样式/导航/广告等无用元素
+    for tag in soup.find_all(["script", "style", "nav", "footer", "header", "aside", "iframe"]):
+        tag.decompose()
+
+    main = soup.find("main") or soup.find("article") or soup.find("body")
+    markdown = md(str(main), heading_style="ATX", bullets="-", strip=["img"])
+
+    result = "\n".join(cleaned).strip()
+    if len(result) > max_length:
+        result = result[:max_length] + "\n\n... (内容已截断)"
+    return result
+```
+
+**调用方式**（由 Agent 在沙箱内执行）：
+```bash
+python fetcher.py --url <target_url> --output /output/content.md --max-length 8000
+```
+
+### 12.4 `src/skills/procurement/web-scraper/scraper.py` — 网页抓取（97行，沙箱内执行）
+
+**作用**：抓取指定 URL，提取标题、正文、表格和链接，输出结构化 JSON。
+
+```python
+def scrape_page(url: str, selector: str = "body", timeout: int = 30) -> dict:
+    """抓取网页内容并提取结构化数据"""
+    response = requests.get(url, headers=headers, timeout=timeout)
+    soup = BeautifulSoup(response.text, "lxml")
+
+    title = soup.title.string.strip() if soup.title else ""
+    target = soup.select_one(selector)
+    content = target.get_text(separator="\n", strip=True) if target else ""
+
+    tables, links = [], []
+    for table in soup.find_all("table"):
+        rows = [[td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
+                for tr in table.find_all("tr")]
+        if rows:
+            tables.append(rows)
+
+    return {
+        "url": url, "title": title, "content": content[:10000],
+        "tables": tables[:10], "links": links,
+        "scraped_at": datetime.now().isoformat(),
+    }
+```
+
+**调用方式**：
+```bash
+python scraper.py --url <target_url> --output /output/scraped.json --selector body --timeout 30
+```
+
+### 12.5 `src/skills/main/skill-management/download_skill.py` — 技能包下载安装（78行）
+
+**作用**：从 URL 下载 ZIP 技能包 → 解压到目标目录 → 校验 `SKILL.md` 结构与 frontmatter 必填字段。
+
+```python
+def download_and_extract(url: str, target_dir: str) -> str:
+    """下载zip并解压到目标目录，返回解压后的技能目录路径"""
+    print(f"[1/4] 下载技能包: {url}")
+    urllib.request.urlretrieve(url, tmp_path)
+
+    print(f"[2/4] 解压到: {target_dir}")
+    os.makedirs(target_dir, exist_ok=True)
+    with zipfile.ZipFile(tmp_path, "r") as zf:
+        zf.extractall(target_dir)
+
+    # 校验 SKILL.md 存在且含 YAML frontmatter
+    if not skill_md_path:
+        raise ValueError("技能包中未找到 SKILL.md 文件")
+    if not content.startswith("---"):
+        raise ValueError("SKILL.md 缺少 YAML frontmatter")
+    for field in ["name", "description", "scope"]:
+        if field not in frontmatter:
+            raise ValueError(f"frontmatter 缺少必填字段: {field}")
+
+    return skill_dir
+```
+
+**调用方式**：
+```bash
+python download_skill.py --url <zip_url> --target <target_dir>
+```
+
+**与其他模块的关系**：该脚本与 `src/agent/tools/web_fetch.py` 的 Skill 安装流程互补——`web_fetch` 面向 Agent 在线安装，`download_skill.py` 面向人工/命令行预装。
+
+---
+
 ## 附录 — 完整执行流程
 
 ### A.1 一次对话的完整调用链
@@ -5005,6 +5316,8 @@ hitl_tools.py → parse_supplement_text() → validate_order_data() → 数据�
 7. `chart_generator.py` → 了解沙箱内代码执行模式
 8. `chat.py` → 了解 SSE 流式对话 + 结构化阶段读取
 9. `skills_sync.py` → 了解技能增量同步机制
+10. `skills/` + `SKILL.md` → 了解文件夹级技能的声明与沙箱脚本（`fetcher.py` / `scraper.py` / `download_skill.py`）
+11. `src/test/` → 了解如何用测试脚本快速验证各层（Agent / 工具 / MCP）
 
 **关键设计模式**：
 - **Harness 工作流**：Planning → Executing → Review → Result 已从 prompt 软约束升级为 graph state 结构化字段（`HarnessPhaseMiddleware`）+ 评审回路（`RubricMiddleware`）
@@ -5078,3 +5391,22 @@ after_model   → phase=executing（模型调用工具时）
 after_agent   → phase=reviewing（needs_revision 打回重做）
               → phase=result（satisfied/failed/超限）
 ```
+
+---
+
+## 更新日志（文档与最新代码同步）
+
+本次仅同步文档，未修改任何项目代码。对照最新项目结构，补充了此前文档缺失的文件：
+
+| 新增到文档 | 说明 |
+|------------|------|
+| `src/test/agent_test.py` | 端到端 Agent 测试（第 11.1 节） |
+| `src/test/test_all_tools.py` | 工具/模型/配置单元测试（第 11.2 节） |
+| `src/test/test_mcp.py` | MCP Server 连接测试（第 11.3 节） |
+| `src/skills/procurement/chart_params.md` | 图表参数速查表（第 12.2 节） |
+| `src/skills/procurement/web-content-fetcher/fetcher.py` | HTML→Markdown 沙箱脚本（第 12.3 节） |
+| `src/skills/procurement/web-scraper/scraper.py` | 网页抓取沙箱脚本（第 12.4 节） |
+| `src/skills/main/skill-management/download_skill.py` | 技能包下载安装脚本（第 12.5 节） |
+| `src/download/` | 运行时输出目录（目录树） |
+
+**校验结果**：原文档中记录的所有文件均仍存在于最新项目中，无需删除；`src/` 各 Python 包的 `__init__.py`、`src/download/` 运行产物已补充说明。
