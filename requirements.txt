@@ -17,3 +17,5 @@ pydantic>=2.0.0
 matplotlib>=3.9.0
 pandas>=2.2.0
 docker>=7.0.0
+PyJWT>=2.8.0
+prometheus-client>=0.20.0

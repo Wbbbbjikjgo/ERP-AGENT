@@ -6,6 +6,7 @@ import json
 from typing import Optional
 from fastmcp import FastMCP
 from ..http_base import erp_client
+from ..idempotency import arun_idempotent
 
 
 def register_order_tools(mcp: FastMCP):
