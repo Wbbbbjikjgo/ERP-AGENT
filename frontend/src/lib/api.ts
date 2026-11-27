@@ -1,7 +1,7 @@
 import { Conversation, ChatRequest, ResumeRequest } from "./types";
 
 const BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api";
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000/api";
 
 // 开发模式身份（生产环境请登录后把 JWT 写入 localStorage）
 const USER_ID = "user-001";

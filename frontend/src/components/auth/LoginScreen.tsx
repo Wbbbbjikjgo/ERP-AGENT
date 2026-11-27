@@ -4,7 +4,7 @@ import { useState } from "react";
 import { setToken } from "@/lib/auth";
 
 const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api";
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000/api";
 
 export default function LoginScreen({ onLogin }: { onLogin: () => void }) {
   const [tenantId, setTenantId] = useState("default");
