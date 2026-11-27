@@ -6,10 +6,32 @@ import asyncio
 import sys
 import os
 
+# Windows 控制台默认 GBK，输出 ✓ 等字符会抛 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent.env_utils import load_env
 load_env()
+
+
+def _setup_sandbox():
+    """初始化并注册沙箱，让 chart/document 工具能真正在沙箱内执行。"""
+    try:
+        from agent.main_agent import _init_sandbox_backend
+        from agent.backends.sandbox_holder import set_sandbox
+
+        composite, _mw, _manager, actual = _init_sandbox_backend("test-tool-user")
+        set_sandbox(composite)
+        print(f"    沙箱已注册: {getattr(actual, 'container_name', 'local')}")
+        return True
+    except Exception as e:
+        print(f"    ⚠ 沙箱初始化失败，图表测试将跳过: {e}")
+        return False
 
 
 async def test_chart_generator():
@@ -97,10 +119,14 @@ async def main():
     await test_schema()
     await test_subagent_loader()
 
-    try:
-        await test_chart_generator()
-    except Exception as e:
-        print(f"    ⚠ chart_generator 测试跳过: {e}\n")
+    sandbox_ready = _setup_sandbox()
+    if sandbox_ready:
+        try:
+            await test_chart_generator()
+        except Exception as e:
+            print(f"    ⚠ chart_generator 测试跳过: {e}\n")
+    else:
+        print("[1] 跳过 chart_generator（无可用沙箱）\n")
 
     try:
         await test_web_search()

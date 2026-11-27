@@ -6,6 +6,13 @@ import asyncio
 import sys
 import os
 
+# Windows 控制台默认 GBK，输出 ✓ 等字符会抛 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent.env_utils import load_env
@@ -50,19 +57,22 @@ async def test_mcp_connection():
         else:
             print("    ⚠ 未找到 inventory 工具")
 
-        # 测试 part_page
+        # 测试 part_page（注意：必须选 part_page，part_query 需要 id 参数）
         print("\n[5] 测试 part_page...")
-        part_tool = next((t for t in tools if "part" in t.name), None)
+        part_tool = next((t for t in tools if t.name == "part_page"), None)
         if part_tool:
             result = await part_tool.ainvoke({"current": 1, "size": 5})
             print(f"    结果: {str(result)[:200]}")
         else:
-            print("    ⚠ 未找到 part 工具")
+            print("    ⚠ 未找到 part_page 工具")
 
-        print("\n✓ MCP 测试完成")
+        print("\n[OK] MCP 测试完成")
 
     finally:
-        await client.close()
+        # 不同版本 langchain-mcp-adapters 的客户端 API 不同，close 可能不存在
+        close = getattr(client, "close", None)
+        if callable(close):
+            await close()
 
 
 if __name__ == "__main__":

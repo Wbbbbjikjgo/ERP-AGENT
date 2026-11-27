@@ -1,0 +1,26 @@
+[
+  {
+    "id": "greeting",
+    "message": "你好，用一句话介绍你自己",
+    "expect_tools": [],
+    "expect_any": ["采购", "助手"]
+  },
+  {
+    "id": "supplier_lookup",
+    "message": "查询前3家供应商的名称和信用评级",
+    "expect_tools": ["supplier_page"],
+    "expect_any": ["供应商"]
+  },
+  {
+    "id": "inventory_warning",
+    "message": "查询当前库存预警",
+    "expect_tools": ["inventory_warning"],
+    "expect_any": ["库存"]
+  },
+  {
+    "id": "analysis_chart",
+    "message": "分析供应商信用评级分布，并生成柱状图",
+    "expect_tools": ["supplier_page", "generate_chart"],
+    "expect_any": ["分析"]
+  }
+]
