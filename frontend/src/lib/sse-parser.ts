@@ -2,55 +2,80 @@ import { SSEEvent } from "./types";
 
 /**
  * SSE 流解析器
- * 将原始文本块解析为结构化的 SSE 事件
+ *
+ * 生产修复点：
+ * - `event:` / `data:` 状态跨 chunk 保留（网络分片可能把两个字段拆开）
+ * - 支持 `\r\n` / `\r`
+ * - `flush()` 在流结束时吐出最后一个未以空行结尾的事件（如 done）
  */
 export class SSEParser {
   private buffer: string = "";
+  private currentEvent: string = "";
+  private currentData: string = "";
 
-  /**
-   * 输入原始文本块，返回解析出的事件数组
-   */
   parse(chunk: string): SSEEvent[] {
-    this.buffer += chunk;
     const events: SSEEvent[] = [];
-    const lines = this.buffer.split("\n");
+    this.buffer += chunk.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-    // 保留最后一个可能不完整的行
-    this.buffer = lines.pop() || "";
-
-    let currentEvent = "";
-    let currentData = "";
-
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        currentData = line.slice(5).trim();
-      } else if (line === "" && currentEvent && currentData) {
-        // 空行表示事件结束
-        try {
-          const parsed = JSON.parse(currentData);
-          const event: SSEEvent = { type: currentEvent, ...parsed };
-          events.push(event);
-        } catch {
-          // 非 JSON data，构造简单事件
-          if (currentEvent === "token") {
-            events.push({
-              type: "token",
-              content: currentData,
-              source: "main",
-            });
-          }
-        }
-        currentEvent = "";
-        currentData = "";
-      }
+    let index = this.buffer.indexOf("\n");
+    while (index !== -1) {
+      const line = this.buffer.slice(0, index);
+      this.buffer = this.buffer.slice(index + 1);
+      this.handleLine(line, events);
+      index = this.buffer.indexOf("\n");
     }
 
     return events;
   }
 
+  /** 流结束时调用，处理最后一个没有空行结尾的事件。 */
+  flush(): SSEEvent[] {
+    const events: SSEEvent[] = [];
+    if (this.buffer) {
+      this.handleLine(this.buffer, events);
+      this.buffer = "";
+    }
+    this.emitPending(events);
+    return events;
+  }
+
   reset(): void {
     this.buffer = "";
+    this.currentEvent = "";
+    this.currentData = "";
+  }
+
+  private handleLine(line: string, events: SSEEvent[]): void {
+    if (line === "") {
+      this.emitPending(events);
+      return;
+    }
+    if (line.startsWith("event:")) {
+      this.currentEvent = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      const value = line.slice(5).trim();
+      this.currentData = this.currentData ? `${this.currentData}\n${value}` : value;
+    }
+  }
+
+  private emitPending(events: SSEEvent[]): void {
+    if (!this.currentEvent) {
+      this.currentData = "";
+      return;
+    }
+    const type = this.currentEvent;
+    const data = this.currentData;
+    this.currentEvent = "";
+    this.currentData = "";
+    if (!data) return;
+
+    try {
+      const parsed = JSON.parse(data);
+      events.push({ type, ...parsed } as SSEEvent);
+    } catch {
+      if (type === "token") {
+        events.push({ type: "token", content: data, source: "main" });
+      }
+    }
   }
 }

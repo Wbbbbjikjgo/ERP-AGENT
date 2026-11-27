@@ -34,6 +34,10 @@ export function useSSE({ onEvent, onError, onComplete }: UseSSEOptions) {
 
       try {
         await fetchFn(handleChunk, controller.signal);
+        // 处理最后一个没有以空行结尾的事件（例如 done）
+        for (const event of parserRef.current.flush()) {
+          onEvent(event);
+        }
         onComplete?.();
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
