@@ -3,12 +3,21 @@
 import { useCallback, useEffect, useRef } from "react";
 import Sidebar from "@/components/sidebar/Sidebar";
 import ChatArea from "@/components/chat/ChatArea";
+import AuthGate from "@/components/auth/AuthGate";
 import { useChat } from "@/hooks/useChat";
 import { useHistory } from "@/hooks/useHistory";
 import { getMessages } from "@/lib/api";
 import { ChatMessage } from "@/lib/types";
 
 export default function Home() {
+  return (
+    <AuthGate>
+      <ChatWorkspace />
+    </AuthGate>
+  );
+}
+
+function ChatWorkspace() {
   const chat = useChat();
   const history = useHistory();
   const wasStreaming = useRef(false);
