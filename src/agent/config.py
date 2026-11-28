@@ -42,10 +42,20 @@ LLM_FALLBACK_MODEL = get_env("LLM_FALLBACK_MODEL", "")
 LLM_FALLBACK_BASE_URL = get_env("LLM_FALLBACK_BASE_URL", "")
 LLM_FALLBACK_API_KEY = get_env("LLM_FALLBACK_API_KEY", "")
 LLM_INPUT_PRICE_PER_1K = float(get_env("LLM_INPUT_PRICE_PER_1K", "0"))
+# 主模型是否开启联网搜索（qwen-plus 等模型支持）
+LLM_ENABLE_SEARCH = _get_env_bool("LLM_ENABLE_SEARCH", False)
+
+# ============ 联网搜索（web_search 工具） ============
+# 可独立于主 LLM 配置；默认复用 DashScope/MaaS 网关
+SEARCH_BASE_URL = get_env("SEARCH_BASE_URL", "")
+SEARCH_API_KEY = get_env("SEARCH_API_KEY", "")
+SEARCH_MODEL = get_env("SEARCH_MODEL", "qwen-plus")
+SEARCH_ENABLE = _get_env_bool("SEARCH_ENABLE", True)
 LLM_OUTPUT_PRICE_PER_1K = float(get_env("LLM_OUTPUT_PRICE_PER_1K", "0"))
 
 
 def _build_chat_model(model: str, base_url: str, api_key: str) -> ChatOpenAI:
+    extra_body = {"enable_search": True} if LLM_ENABLE_SEARCH else None
     return ChatOpenAI(
         model=model,
         base_url=base_url,
@@ -54,6 +64,7 @@ def _build_chat_model(model: str, base_url: str, api_key: str) -> ChatOpenAI:
         max_tokens=LLM_MAX_TOKENS,
         timeout=LLM_TIMEOUT,
         max_retries=LLM_MAX_RETRIES,
+        extra_body=extra_body,
     )
 
 
