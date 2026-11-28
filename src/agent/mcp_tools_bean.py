@@ -25,6 +25,7 @@ ANALYST_TOOL_PATTERNS = [
     "order_get",
     "generate_chart",
     "web_search",
+    "request_user_input",
 ]
 
 # 订单子Agent使用的工具名关键字
