@@ -1,20 +1,109 @@
-# ERP 智能采购助手 — Harness Engineering 架构
+# ERP 智能采购助手
 
-> 基于 DeepAgent + LangGraph + MCP 协议的摩托车零部件采购智能助手，严格遵循 **Harness Engineering** 架构思想（Planning → Executing → Review → Result）。
+> 基于 **DeepAgents + LangGraph + MCP** 的摩托车零部件采购助手。  
+> 核心不是“聊天”，而是用 **Harness Engineering** 把 LLM 管成一个可控、可审批、可恢复的采购执行系统。
+
+---
+
+## 目录
+
+- [项目简介](#项目简介)
+- [核心能力](#核心能力)
+- [系统架构](#系统架构)
+- [技术栈](#技术栈)
+- [Harness 设计](#harness-设计)
+- [多 Agent 与工具](#多-agent-与工具)
+- [HITL 人工介入](#hitl-人工介入)
+- [Docker 安全沙箱](#docker-安全沙箱)
+- [上下文与记忆](#上下文与记忆)
+- [流式交互](#流式交互)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [配置说明](#配置说明)
+- [API 与 SSE](#api-与-sse)
+- [测试与评估](#测试与评估)
+- [安全与生产化](#安全与生产化)
+- [常见问题](#常见问题)
+- [相关文档](#相关文档)
 
 ---
 
 ## 项目简介
 
-本项目是一个面向摩托车零部件采购管理场景的 **AI Agent 系统**。通过大语言模型（通义千问 qwen-plus）驱动的智能体，与已部署的 Java ERP 后端进行交互，实现：
+面向摩托车零部件采购管理场景的 AI Agent 系统。
 
-- 供应商智能分析（信用评级、供货能力对比）
-- 采购订单全生命周期管理（创建/修改/审批）
-- 库存预警与出入库管理
-- 零部件搜索与供应商关联查询
-- 数据可视化图表生成（26 种图表类型）
-- 结构化文档输出（Markdown/HTML/CSV/JSON）
-- 人工审批流程（HITL — Human-in-the-Loop）
+用户可以用自然语言完成：
+
+- 查询供应商、信用评级、供货能力
+- 搜索零部件、按供应商查产品
+- 查询库存、库存预警（出入库写接口默认受工具权限策略限制）
+- 创建 / 修改 / 查询采购订单
+- 生成图表、表格、Markdown/HTML/CSV/JSON 文档
+- 在订单字段缺失或写操作前，通过 HITL 表单/审批卡确认
+
+系统由主 Agent 负责意图识别和委派，两个子 Agent 分别处理采购分析和订单操作；工具通过 MCP 接入 ERP，代码执行放在 Docker 沙箱中，前端通过 SSE 流式展示过程和结果。
+
+---
+
+## 核心能力
+
+| 能力 | 说明 |
+|------|------|
+| Harness 执行框架 | Planning → Executing → Review → Result，阶段状态写入 LangGraph state |
+| 多 Agent 协作 | 主 Agent + procurement-analyst + procurement-order |
+| MCP 工具层 | 23 个 ERP 工具，Streamable HTTP + 内部 token |
+| Skills | 按需加载领域方法论，技能脚本可同步到沙箱 |
+| HITL | 字段补充、通用选择、写操作审批，支持 interrupt/resume |
+| Docker 沙箱 | 每用户隔离、只读文件系统、资源限额、默认断网 |
+| 上下文治理 | 用户偏好注入、摘要压缩、工具结果截断、调用限额 |
+| 流式交互 | SSE 推送 token/tool/interrupt/done，前端实时 Markdown 渲染 |
+| 安全 | JWT、tenant/user 隔离、工具权限白名单、幂等、限流 |
+| 可观测 | trace_id、token usage、阶段 trace、审批审计、Prometheus 指标 |
+
+---
+
+## 系统架构
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│                    Frontend (Next.js :3000)                 │
+│      SSE 流式对话 · HITL 表单/审批卡 · 实时 Markdown 渲染     │
+└──────────────────────────────┬──────────────────────────────┘
+                               │ HTTP + SSE
+┌──────────────────────────────▼──────────────────────────────┐
+│                   Web API (FastAPI :8000)                   │
+│   chat.py (SSE) · history.py · agent_loader.py · auth       │
+│   MongoDBSaver / MongoDBStore · JWT · rate limit             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │ LangGraph
+┌──────────────────────────────▼──────────────────────────────┐
+│                     Agent Core (DeepAgents)                 │
+│  ┌──────────────┐  ┌────────────────┐  ┌────────────────┐   │
+│  │ Main Agent   │  │ procurement-   │  │ procurement-   │   │
+│  │ 路由/委派    │  │ analyst        │  │ order          │   │
+│  └──────┬───────┘  └───────┬────────┘  └───────┬────────┘   │
+│         │                  │                   │            │
+│  ┌──────▼──────────────────▼───────────────────▼────────┐   │
+│  │ Middleware: 上下文/偏好/权限/摘要/熔断/限额/评审       │   │
+│  └───────────────────────────────────────────────────────┘   │
+│  ┌───────────────────────────────────────────────────────┐   │
+│  │ Tools: 23 MCP + 11 Custom + Skills                     │   │
+│  └───────────────────────────────────────────────────────┘   │
+└───────────────┬───────────────────────────────┬─────────────┘
+                │ MCP (Streamable HTTP)         │ Docker SDK
+┌───────────────▼───────────────┐   ┌───────────▼────────────┐
+│   MCP Server (FastMCP :9000)  │   │  Per-user Sandbox      │
+│   suppliers / parts / orders  │   │  read-only · 限额 · 断网│
+│   inventory = 23 tools        │   │  warm pool · 熔断       │
+└───────────────┬───────────────┘   └────────────────────────┘
+                │ REST
+┌───────────────▼───────────────┐
+│        Java ERP Backend       │
+│        http://erp:8081        │
+└───────────────────────────────┘
+
+Storage: MongoDB（会话/checkpoint/Store/审计） + Redis（偏好队列/限流）
+```
 
 ---
 
@@ -22,340 +111,533 @@
 
 | 层级 | 技术 | 说明 |
 |------|------|------|
-| **LLM** | 通义千问 qwen-plus | 阿里云 DashScope API |
-| **Agent 框架** | DeepAgent + LangGraph | 状态图引擎，支持中断/恢复/子Agent |
-| **MCP 协议** | FastMCP + SSE | Agent ↔ ERP 的工具桥接层 |
-| **Web 框架** | FastAPI + Uvicorn | SSE 流式响应 |
-| **前端** | Next.js 16 + React 19 + TailwindCSS 4 | 流式对话 UI + 中断交互 |
-| **数据库** | MongoDB (Motor/Pymongo) | 会话/消息/Store 持久化 |
-| **沙箱** | Docker SDK + 7 层安全防护 | 隔离代码执行环境 |
-| **图表** | Matplotlib + Pandas | 26 种图表生成 |
-| **语言** | Python 3.11+ / TypeScript | 后端 Python，前端 TypeScript |
+| LLM | DeepSeek / OpenAI 兼容模型 | 当前默认 DeepSeek，可切换，支持 fallback |
+| Agent | DeepAgents + LangGraph | 状态图、checkpoint、interrupt/resume、子 Agent |
+| 工具协议 | FastMCP 2 + Streamable HTTP | MCP 工具发现、Bearer token 鉴权 |
+| Web | FastAPI + Uvicorn | SSE 流式响应、JWT、限流 |
+| 前端 | Next.js 16 + React 19 + TailwindCSS 4 | 流式 Markdown、HITL 表单/审批卡 |
+| 数据 | MongoDB + Redis | 会话/checkpoint/Store；偏好队列/限流 |
+| 沙箱 | Docker SDK | 每用户容器、warm pool、资源限制 |
+| 图表 | Matplotlib + Pandas | 26 种图表类型，已配置中文字体 |
+| 运行环境 | Python 3.11+ / Node.js 20+ / Docker | 前后端分离 |
 
 ---
 
-## 系统架构
+## Harness 设计
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Frontend (Next.js :3000)                       │
-│              SSE 流式对话 + HITL 中断交互 + 历史管理              │
-└────────────────────────────┬────────────────────────────────────┘
-                             │ HTTP / SSE
-┌────────────────────────────▼────────────────────────────────────┐
-│              Backend API (FastAPI :8000)                          │
-│   chat.py (SSE流) + history.py (会话CRUD) + agent_loader.py      │
-│   MongoDBStore + MongoDBSaver (生产级持久化)                      │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-┌────────────────────────────▼────────────────────────────────────┐
-│              Agent Core (DeepAgent)                               │
-│  ┌──────────┐ ┌───────────────┐ ┌─────────────┐ ┌────────────┐ │
-│  │ LLM      │ │ Composite     │ │ 9 中间件     │ │ 2 子Agent  │ │
-│  │ qwen-plus│ │ Backend       │ │ (7自定义     │ │ analyst    │ │
-│  │          │ │ (Docker+Store)│ │  +2框架内置) │ │ order      │ │
-│  └──────────┘ └───────────────┘ └─────────────┘ └────────────┘ │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │ Tools: 23 MCP + 9 Custom = 32 个工具                         ││
-│  │ chart(26种) + web_search + web_fetch + install_skill         ││
-│  │ + hitl_tools + download_sandbox_file + document_generator    ││
-│  └─────────────────────────────────────────────────────────────┘│
-└────────────────────────────┬────────────────────────────────────┘
-                             │ MCP (SSE)
-┌────────────────────────────▼────────────────────────────────────┐
-│              MCP Server (FastMCP :9000)                           │
-│   suppliers(5) + parts(5) + orders(7) + inventory(6) = 23 tools │
-└────────────────────────────┬────────────────────────────────────┘
-                             │ HTTP REST
-┌────────────────────────────▼────────────────────────────────────┐
-│              Java ERP 后端 (:8081)                                │
-│              http://47.92.108.163:8081                            │
-└─────────────────────────────────────────────────────────────────┘
-```
+Harness 不是某一块代码，而是围绕 Agent 的运行环境：
+
+1. **规划**：复杂任务用 `write_todos` 拆解，阶段写入 `phase`
+2. **执行**：主 Agent 委派子 Agent，或调用 MCP/沙箱工具
+3. **评审**：可配置 Rubric 评审；`review.enabled=false` 时关闭以节省 token
+4. **恢复**：HITL 中断写入 checkpoint，用户确认后 resume
+5. **约束**：工具权限、调用限额、沙箱熔断、幂等、JWT/租户隔离
+6. **观测**：trace_id、token usage、阶段 trace、审批审计
+
+核心中间件（节选）：
+
+| 中间件 | 作用 |
+|--------|------|
+| `SandboxHealthMiddleware` | 沙箱健康检查、失败重建、热替换 |
+| `HarnessPhaseMiddleware` | 阶段状态机、Rubric 注入 |
+| `ContextInjectionMiddleware` | 按 tenant/user 注入偏好 |
+| `SkillsSyncMiddleware` | 技能文件同步到沙箱 |
+| `UserSkillsRestoreMiddleware` | 用户自定义技能恢复 |
+| `ToolsSummarizationMiddleware` | 工具结果摘要/长度控制 |
+| `ToolPolicyMiddleware` | 工具白名单、高危工具拦截 |
+| `MemoryUpdateMiddleware` | 用户偏好提取与持久化 |
+| `SandboxCircuitBreakerMiddleware` | 沙箱连续失败熔断 |
+| `RubricMiddleware` | 结构化 Review（可配置） |
+| `ModelCallLimitMiddleware` | 最大模型调用次数 |
+| `ToolCallLimitMiddleware` | 最大工具调用次数 |
+
+> DeepAgents 还内置 Summarization、Filesystem、Skills、SubAgent、TodoList、PatchToolCalls、Memory 等中间件。
 
 ---
 
-## 核心功能
+## 多 Agent 与工具
 
-### 1. Harness 工作流（Planning → Executing → Review → Result）
-Agent 严格遵循四阶段工作流：
-- **Planning**：分析用户意图，生成任务规划（前端展示 TodoList）
-- **Executing**：调用 MCP 工具 / 沙箱执行代码 / 委派子Agent
-- **Review**：审查执行结果，验证数据完整性
-- **Result**：结构化输出最终结果
+### Agent 分工
 
-### 2. Docker 安全沙箱（7 层防护）
-```
-1. --read-only          文件系统只读
-2. --tmpfs /tmp         临时目录内存挂载（限制大小）
-3. --memory="512m"      内存上限
-4. --cpus="1.0"         CPU 上限
-5. --network bridge     网络隔离/受限
-6. --cap-drop ALL       移除所有 Linux Capability
-7. --security-opt       seccomp 系统调用白名单
-```
-支持可扩展多语言运行时：Python / Go / Node.js
+| Agent | 职责 | 工具边界 |
+|-------|------|----------|
+| Main Agent | 意图识别、任务规划、委派、结果汇总 | 禁止直接调用高危写工具 |
+| `procurement-analyst` | 供应商/零部件/库存/订单查询、分析、图表 | 分析类工具 |
+| `procurement-order` | 订单创建/修改/状态变更/字段补充/审批 | 订单类工具 + HITL |
 
-### 3. 沙箱五态生命周期管理
-```
-预热池(WARM) → 认领(CLAIMED) → MongoDB缓存(CACHED)
-     ↑                              │
-     │ 补充预热                      │ 故障/超时
-     │                              ↓
-  新建(CREATE) ←────────────── 销毁(DESTROY)
+子 Agent 通过 YAML 配置，定义 `tools`、`interrupt_on`、系统提示和上下文协议：
+
+```text
+src/agent/subagents/configs/
+├── procurement_analyst.yaml
+└── procurement_order.yaml
 ```
 
-### 4. HITL 人工审批
-- 订单创建/更新触发 `interrupt_on` 中断
-- 前端展示审批卡片，用户批准后恢复执行
-- 缺少字段时触发信息补充中断
+### MCP 工具：23 个
 
-### 5. 子Agent 委派
-- **procurement-analyst**：采购分析师（数据分析 + 图表生成）
-- **procurement-order**：订单专家（订单 CRUD + 审批流程）
+| 模块 | 数量 | 示例 |
+|------|------|------|
+| suppliers | 5 | `supplier_query`、`supplier_page`、`supplier_get` |
+| parts | 5 | `part_search`、`part_query`、`part_page` |
+| orders | 7 | `order_create`、`order_update`、`order_page`、`order_get` |
+| inventory | 6 | `inventory_warning`、`inventory_page`、`inventory_check` |
 
-### 6. 9 层中间件栈
-| # | 中间件 | 职责 |
-|---|--------|------|
-| 1 | SandboxHealthMiddleware | 沙箱健康检查 + 自动重连 |
-| 2 | ContextInjectionMiddleware | 用户上下文注入（工厂模式隔离） |
-| 3 | SkillsSyncMiddleware | 技能文件夹级增量同步 |
-| 4 | UserSkillsRestoreMiddleware | 用户自定义技能恢复 |
-| 5 | ToolsSummarizationMiddleware | 工具调用摘要监控 |
-| 6 | MemoryUpdateMiddleware | 用户偏好自动提取 |
-| 7 | SandboxCircuitBreakerMiddleware | 沙箱熔断器（三态模型） |
-| 8 | ModelCallLimitMiddleware | 模型调用次数限制 |
-| 9 | ToolCallLimitMiddleware | 工具调用次数限制 |
+### 自定义工具：11 个
 
-### 7. 32 个工具
-- **23 个 MCP 工具**：供应商(5) + 零部件(5) + 订单(7) + 库存(6)
-- **9 个自定义工具**：chart_generator, web_search, web_fetch, install_skill, request_order_info, download_sandbox_file, list_sandbox_files, generate_document, generate_table_report
+```text
+generate_chart          # 26 种图表
+web_search              # 网络搜索
+web_fetch               # URL 抓取
+install_skill           # 安装 Skill
+request_order_info      # 订单字段补充中断
+request_user_input      # 通用选择/补充中断
+download_sandbox_file   # 沙箱文件下载/图片内联
+list_sandbox_files      # 沙箱文件列表
+generate_document       # Markdown/HTML/CSV/JSON
+generate_table_report   # 表格报告
+load_skill              # 按需加载 Skill
+```
+
+### MCP 连接
+
+- 默认传输：`streamable-http`
+- 地址：`http://127.0.0.1:9000/mcp`
+- 鉴权：`MCP_AUTH_TOKEN`，Agent → MCP 内部 Bearer token
+- 工具缓存 5 分钟；连接失败指数退避重试 3 次
+- 断线时 Agent 仍可对话，但 ERP 工具暂时不可用
 
 ---
 
-## 项目结构
+## HITL 人工介入
 
+HITL 有三类中断：
+
+| 中断类型 | 触发 | 前端表现 |
+|----------|------|----------|
+| `order_info_supplement` | 订单必填字段缺失 | 中文补充表单 |
+| `user_input_request` | 查不到零件、需要选方案、风险确认 | 通用结构化表单 |
+| `hitl_approval` | 写订单/改状态/高危工具 | 审批卡片（批准/拒绝） |
+
+流程：
+
+```text
+工具调用 interrupt(payload)
+  → LangGraph 写入 checkpoint（thread_id）
+  → Web 层转成 SSE interrupt
+  → 前端渲染表单/审批卡
+  → 用户提交 Command(resume=...)
+  → 工具拿到用户输入，从原中断点继续
 ```
+
+订单补充由 `request_order_info` 处理，提交后合并字段并重新校验；通用补充由 `request_user_input` 返回 `user_input` 给模型。
+
+---
+
+## Docker 安全沙箱
+
+每个 `tenant:user` 独立沙箱容器：
+
+| 限制 | 值 |
+|------|----|
+| 文件系统 | `read_only=True` |
+| `/tmp` | tmpfs，默认 128M |
+| 内存 | 512M |
+| CPU | 1.0 |
+| 网络 | 默认 `none` |
+| Capability | `cap_drop=["ALL"]` |
+| 系统调用 | seccomp 白名单 |
+| 运行时 | 可选 gVisor（`SANDBOX_RUNTIME=runsc`） |
+
+生命周期：
+
+```text
+WARM（预热池） → CLAIMED（绑定用户） → CACHED（Mongo 映射）
+       ↓                  ↓
+    自动补充            空闲/失败销毁 → 健康检查重建
+```
+
+- 预热池默认 2 个容器
+- 空闲 30 分钟回收
+- 连续失败触发熔断，避免 Agent 反复重试
+- 文件下载、图片、图表都在用户目录下，按 tenant/user 隔离
+
+---
+
+## 上下文与记忆
+
+| 类型 | 存储 | 用途 |
+|------|------|------|
+| 当前会话 | LangGraph state + MongoDBSaver | 消息、阶段、计划、interrupt |
+| 长期偏好 | MongoDBStore | 图表类型、输出格式、币种、语言、最近查询 |
+| 异步偏好 | Redis 队列 | 不阻塞主链路地合并偏好 |
+| 展示消息 | MongoDB | 前端历史消息 |
+| 审批审计 | MongoDB | 审批记录、租户/用户 |
+| 会话列表 | MongoDB | 历史会话 CRUD |
+
+上下文控制：
+
+- `ContextInjectionMiddleware` 每次模型调用前追加用户上下文
+- `SummarizationMiddleware` 压缩长对话
+- `ToolsSummarizationMiddleware` 限制工具结果长度
+- 订单/供应商/零部件分页大小受限
+- `MAX_MODEL_CALLS` / `MAX_TOOL_CALLS` 控制成本
+
+---
+
+## 流式交互
+
+Web 层通过 SSE 推送：
+
+| 事件 | 说明 |
+|------|------|
+| `thinking` | 开始/结束思考 |
+| `phase` | planning / executing / reviewing / done |
+| `todo_update` | 任务清单更新 |
+| `token` | 模型增量文本 |
+| `tool_start` / `tool_args` / `tool_result` / `tool_end` | 工具生命周期 |
+| `interrupt` | HITL 中断 |
+| `review_result` / `revision` | 评审结果/修订 |
+| `done` | 完成或中断结束 |
+| `error` | 错误 |
+
+前端：
+
+- `useTypewriter` 约 33ms 节流，保留打字机效果
+- `MarkdownContent` 实时 `react-markdown` 渲染
+- `remark-gfm` 支持表格，`remark-breaks` 保留换行
+- `normalizeMarkdown` 修复标题粘连、重复分隔行、表格行间空行
+
+---
+
+## 目录结构
+
+```text
 ERP-AGENT/
-├── frontend/                          # Next.js 前端
-│   ├── src/
-│   │   ├── app/                       # App Router
-│   │   ├── components/                # UI 组件
-│   │   │   ├── chat/                  # 对话区（消息/输入/工具调用/思考动画）
-│   │   │   ├── interrupt/             # HITL 中断交互（审批/补充信息）
-│   │   │   ├── sidebar/              # 侧边栏（历史/搜索）
-│   │   │   └── common/               # 通用组件
-│   │   ├── hooks/                     # useChat / useSSE / useHistory
-│   │   └── lib/                       # API / SSE解析 / 类型定义
-│   └── package.json
+├── frontend/                         # Next.js 前端
+│   └── src/
+│       ├── app/                      # App Router
+│       ├── components/               # chat / interrupt / sidebar
+│       ├── hooks/                    # useChat / useSSE / useTypewriter
+│       └── lib/                      # API / SSE 解析 / Markdown 归一化
 │
-├── src/                               # Python 后端
-│   ├── agent/                         # Agent 核心
-│   │   ├── main_agent.py              # 主入口：create_main_agent() 7步组装
-│   │   ├── config.py                  # 全局配置
-│   │   ├── middleware_config.py       # 子Agent中间件工厂
-│   │   ├── backends/                  # Docker 沙箱后端
-│   │   │   ├── custom_opensandbox.py  # Docker SDK 封装（30+ 方法）
-│   │   │   ├── sandbox_setup.py       # 安全沙箱创建 + 多语言运行时
-│   │   │   ├── sandbox_manager.py     # 五态生命周期管理
-│   │   │   ├── sandbox_proxy.py       # 代理层（热替换）
-│   │   │   └── seccomp.json           # seccomp 安全策略
-│   │   ├── middlewares/               # 7 个自定义中间件
-│   │   ├── tools/                     # 9 个自定义工具
-│   │   │   ├── document_generator.py  # 文档生成（MD/HTML/CSV/JSON）
-│   │   │   ├── download_sandbox_file.py # 沙箱文件下载
-│   │   │   ├── chart_generator.py     # 26 种图表
-│   │   │   ├── web_fetch.py           # URL抓取 + Skill安装
-│   │   │   └── hitl_tools.py          # HITL 人工介入
-│   │   ├── subagents/                 # 子Agent（YAML声明式）
-│   │   └── memory/                    # 系统提示词 + 操作手册
-│   ├── api_view/                      # FastAPI Web 层
-│   │   ├── web_main.py                # 应用入口
-│   │   ├── agent_loader.py            # Agent 单例（MongoDB持久化）
-│   │   ├── mongodb_store.py           # LangGraph Store（MongoDB实现）
-│   │   └── api/                       # 路由（chat + history）
-│   ├── mcp_server/                    # MCP 网关（23个ERP工具）
-│   ├── skills/                        # 技能文件（文件夹级）
-│   └── download/                      # 生成文件下载目录
+├── src/
+│   ├── agent/
+│   │   ├── main_agent.py             # Agent 组装入口
+│   │   ├── harness.py                # 阶段状态机 / Rubric
+│   │   ├── harness_config.yaml       # Harness DSL 配置
+│   │   ├── middleware_config.py      # 子 Agent 中间件
+│   │   ├── config.py                 # 全局配置
+│   │   ├── middlewares/              # 自定义中间件
+│   │   ├── tools/                    # 自定义工具 + MCP 客户端
+│   │   ├── subagents/configs/        # 子 Agent YAML
+│   │   ├── backends/                 # Docker 沙箱
+│   │   └── memory/                   # 系统提示 + AGENTS.md
+│   ├── api_view/                     # FastAPI Web 层
+│   │   ├── web_main.py
+│   │   ├── agent_loader.py
+│   │   ├── mongodb_store.py
+│   │   └── api/                      # chat / history
+│   ├── mcp_server/                   # FastMCP + 23 个 ERP 工具
+│   └── skills/                       # Skill 文件与脚本
 │
-├── .env                               # 环境变量配置
-├── requirements.txt                   # Python 依赖
-└── PYTHON_BACKEND_GUIDE.md            # 后端代码完全解析（4000行）
+├── tests/                            # pytest
+├── evals/                            # Agent 回归用例
+├── k8s/                              # K8s 部署清单
+├── docs/                             # 项目文档
+├── Dockerfile                        # Web
+├── Dockerfile.mcp                    # MCP
+├── Dockerfile.sandbox                # 沙箱镜像
+├── docker-compose.yml
+├── .env.example
+└── requirements.txt
 ```
 
 ---
 
-## 快速启动
+## 快速开始
 
 ### 环境要求
 
 - Python 3.11+
-- Node.js 18+
-- MongoDB 6.0+
-- Docker Desktop（已启动）
-- 通义千问 API Key（DashScope）
+- Node.js 20+
+- Docker Desktop / Docker Engine
+- MongoDB 6+、Redis 6+（可用 Docker Compose）
+- 可用的 LLM API Key
+- 可访问的 ERP 后端
 
-### 1. 克隆项目 & 安装依赖
+### 方式一：Docker Compose（推荐后端）
 
 ```bash
-# 克隆项目
-git clone <repo-url>
-cd ERP-AGENT
+# 1. 准备配置
+cp .env.example .env
+# Windows PowerShell: Copy-Item .env.example .env
 
-# Python 依赖
-pip install -r requirements.txt
+# 2. 至少修改这些配置
+# JWT_SECRET / MCP_AUTH_TOKEN / LLM_API_KEY / LLM_BASE_URL / LLM_MODEL
+# ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 
-# 前端依赖
+# 3. 构建沙箱镜像（必须先做）
+docker build -f Dockerfile.sandbox -t erp-sandbox-runtime:latest .
+
+# 4. 启动 Mongo / Redis / MCP / Web
+docker compose up -d --build
+
+# 5. 检查
+docker compose ps
+curl http://localhost:8000/health
+```
+
+Compose 启动的是**后端栈**，前端仍需单独启动：
+
+```bash
 cd frontend
 npm install
-cd ..
+npm run dev
 ```
 
-### 2. 配置环境变量
+访问 `http://localhost:3000`。
 
-编辑项目根目录 `.env` 文件：
+> `web` 服务挂载了 Docker socket，用于创建用户沙箱。生产环境不要直接暴露 Docker socket，建议使用独立沙箱服务或 K8s Job。
 
-```bash
-# 通义千问 API Key（阿里云 DashScope）
-DASHSCOPE_API_KEY=sk-your-api-key
-
-# MongoDB 连接
-MONGODB_URI=mongodb://localhost:27017
-
-# Java ERP 后端地址
-ERP_BASE_URL=http://47.92.108.163:8081
-
-# MCP Server 地址（本地）
-MCP_SERVER_URL=http://localhost:9000
-
-# 沙箱 Docker 镜像
-SANDBOX_IMAGE=python:3.11-slim
-```
-
-### 3. 启动 MongoDB
+### 方式二：本地开发
 
 ```bash
-# 确保 MongoDB 正在运行
-mongod --dbpath /path/to/data
+# 1. 安装依赖
+pip install -r requirements.txt
+cd frontend && npm install && cd ..
 
-# 或使用 Docker
-docker run -d --name mongodb -p 27017:27017 mongo:6.0
-```
+# 2. 启动基础服务（Mongo + Redis）
+docker compose up -d mongo redis
 
-### 4. 启动 Docker 沙箱容器
+# 3. 构建沙箱镜像
+docker build -f Dockerfile.sandbox -t erp-sandbox-runtime:latest .
 
-```bash
-docker run -d \
-  --name erp-sandbox \
-  -w /workspace \
-  python:3.11-slim \
-  sleep infinity
-```
+# 4. 配置 .env（本地地址）
+# MONGODB_URI=mongodb://127.0.0.1:27017
+# REDIS_URL=redis://127.0.0.1:6379/0
+# MCP_SERVER_URL=http://127.0.0.1:9000
+# MCP_TRANSPORT=streamable-http
 
-### 5. 启动 MCP Server（端口 9000）
-
-```bash
+# 5. 启动 MCP（先于 Web）
 python -m src.mcp_server.server_main
-```
 
-看到以下输出表示成功：
-```
-🚀 Starting MCP Server on 0.0.0.0:9000 (SSE transport)
-Uvicorn running on http://0.0.0.0:9000
-```
+# 6. 启动 Web
+python -m uvicorn src.api_view.web_main:app --host 127.0.0.1 --port 8000
 
-### 6. 启动后端 API（端口 8000）
-
-```bash
-python -m src.api_view.web_main
-```
-
-看到以下输出表示成功：
-```
-AgentLoader initialized
-Starting ERP Agent Web Server...
-Uvicorn running on http://0.0.0.0:8000
-```
-
-### 7. 启动前端（端口 3000）
-
-```bash
+# 7. 启动前端（新终端）
 cd frontend
 npm run dev
 ```
 
-### 8. 访问应用
+启动顺序：
 
-浏览器打开 http://localhost:3000 即可使用。
-
----
-
-## 启动顺序总结
-
-```
-MongoDB → Docker沙箱 → MCP Server(:9000) → Backend API(:8000) → Frontend(:3000)
+```text
+MongoDB / Redis → Docker 沙箱镜像 → MCP(:9000) → Web(:8000) → Frontend(:3000)
 ```
 
-> 注意：MCP Server 必须在 Backend API 之前启动，因为 Agent 初始化时会连接 MCP Server 加载 23 个 ERP 工具。
+MCP 必须在 Web 之前启动，因为 Agent 初始化时会拉取 MCP 工具列表。
 
 ---
 
-## 项目亮点
+## 配置说明
 
-### 1. 真正的 Harness Engineering 架构
-不是简单的 ChatBot，而是严格遵循 **Planning → Executing → Review → Result** 四阶段工作流。前端实时展示每个阶段的状态变化（Phase Bar + TodoList），用户可清晰看到 Agent 的思考和执行过程。
+主要环境变量：
 
-### 2. 生产级 Docker 安全沙箱
-7 层安全防护（只读文件系统 + tmpfs + 资源限制 + 网络隔离 + Capability 移除 + seccomp 白名单 + PID 限制），不是玩具级沙箱。支持多语言运行时扩展（Python/Go/Node.js），项目文件完整同步到沙箱实现真正隔离测试。
+| 变量 | 说明 |
+|------|------|
+| `APP_ENV` | 运行环境，生产用 `prod` |
+| `AUTH_MODE` | `jwt` / 开发模式 |
+| `JWT_SECRET` | JWT 签名密钥，必须改 |
+| `JWT_TTL_SECONDS` | token 有效期 |
+| `ALLOWED_ORIGINS` | 前端 CORS 白名单 |
+| `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 主模型配置 |
+| `LLM_FALLBACK_*` | 可选备用模型 |
+| `MAX_MODEL_CALLS` / `MAX_TOOL_CALLS` | 单次任务调用上限 |
+| `MONGODB_URI` / `MONGODB_DB_NAME` | MongoDB |
+| `REDIS_URL` | Redis 偏好队列/限流 |
+| `MCP_SERVER_URL` | MCP 地址 |
+| `MCP_TRANSPORT` | 默认 `streamable-http` |
+| `MCP_STREAMABLE_PATH` | 默认 `/mcp` |
+| `MCP_AUTH_TOKEN` | Web → MCP 内部 token |
+| `SANDBOX_MODE` | 默认 `managed` |
+| `SANDBOX_IMAGE` | 默认 `erp-sandbox-runtime:latest` |
+| `SANDBOX_READ_ONLY` | 默认 `true` |
+| `SANDBOX_NETWORK_MODE` | 默认 `none` |
+| `SANDBOX_WARM_POOL_SIZE` | 预热容器数，默认 2 |
+| `SANDBOX_IDLE_TIMEOUT_MIN` | 空闲回收时间 |
+| `SANDBOX_RUNTIME` | 留空为 runc，`runsc` 为 gVisor |
+| `RATE_LIMIT_RPM` / `RATE_LIMIT_BURST` | 限流 |
+| `IDEMPOTENCY_REQUIRED` | 写接口幂等 |
+| `SEARCH_*` / `DASHSCOPE_API_KEY` | web_search 搜索网关 |
 
-### 3. 五态沙箱生命周期
-预热池 → 认领 → MongoDB 缓存 → 新建 → 销毁。服务重启不丢失用户绑定关系，预热池保证 < 100ms 分配速度，健康检查 + 自动重建故障容器。
+不要提交真实 `.env`；仓库只保留 `.env.example`。
 
-### 4. 完整的 HITL 审批流程
-订单创建/更新需人工审批，缺少字段时触发信息补充中断。基于 LangGraph 的 interrupt/resume 机制，前端展示审批卡片和信息补充表单。
+前端可选配置 `frontend/.env.local`：
 
-### 5. 9 层中间件栈
-沙箱健康检查、用户上下文注入（工厂模式防串扰）、技能增量同步、用户技能恢复、工具摘要监控、偏好自动提取、熔断器保护、调用限制。每个中间件都有明确的职责边界。
+```bash
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api
+```
 
-### 6. MCP 协议解耦
-Agent 不直接调用 ERP API，而是通过 MCP Server 提供的 23 个标准化工具交互。MCP 层可独立部署、独立扩展，Agent 侧无需关心 ERP 接口细节。
+如果前端使用 `localhost:3000`，`.env` 的 `ALLOWED_ORIGINS` 也要包含 `http://localhost:3000`；使用 `127.0.0.1:3000` 时同理。
 
-### 7. MongoDB 全链路持久化
-- **MongoDBSaver**：LangGraph Checkpointer（会话状态持久化）
-- **MongoDBStore**：LangGraph Store（跨会话用户偏好/技能存储）
-- **display_messages**：前端展示消息持久化
-- **conversations**：会话列表管理
+### 获取测试 JWT
 
-### 8. 子Agent 委派 + YAML 声明式配置
-采购分析师和订单专家两个子Agent，通过 YAML 文件声明式配置（工具集、系统提示词、委派规则），主Agent 根据任务类型自动委派。
+```bash
+# 方式一：开发接口
+curl -X POST "http://localhost:8000/api/auth/dev-token?tenant_id=default&user_id=user-001&username=测试用户"
 
-### 9. SSE 流式协议
-完整的 SSE 事件协议：`thinking` → `token` → `tool_start` → `tool_result` → `phase` → `todo_update` → `interrupt` → `done`。前端逐 token 渲染，实时展示工具调用和阶段变化。
+# 方式二：本地生成
+python -c "from src.api_view.security import create_token; print(create_token('default','user-001','测试用户', ttl_seconds=86400))"
+```
 
-### 10. 技能系统（Skills）
-文件夹级技能管理（SKILL.md + 脚本 + 依赖），支持安装/同步/恢复。SkillsSyncMiddleware 实现增量同步（SHA256 哈希比对），保留完整目录结构。
+前端登录页粘贴 `Bearer` token 即可。`/api/auth/dev-token` 仅用于本地联调，生产环境请接入正式登录体系。
 
 ---
 
-## API 端点
+## API 与 SSE
+
+### REST API
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | `/api/chat/stream` | SSE 流式对话 |
-| POST | `/api/chat/{thread_id}/resume` | 中断恢复 |
-| GET | `/api/chat/{thread_id}/state` | 获取中断状态 |
-| GET | `/api/chat/{thread_id}/history` | 获取消息历史 |
-| GET | `/api/history/{user_id}` | 获取会话列表 |
-| DELETE | `/api/history/{thread_id}` | 删除会话 |
-| GET | `/api/download/{filename}` | 下载生成文件 |
+| POST | `/api/chat/{thread_id}/resume` | HITL 中断恢复 |
+| GET | `/api/chat/{thread_id}/state` | 查询线程状态/中断 |
+| GET | `/api/chat/{thread_id}/history` | 对话历史 |
+| GET | `/api/history` | 当前用户会话列表 |
+| GET | `/api/history/{thread_id}/messages` | 指定会话消息 |
+| DELETE | `/api/history/{thread_id}` | 删除会话/checkpoint |
+| GET | `/api/download/{filename}?token=` | 下载生成文件 |
+| POST | `/api/auth/dev-token` | 本地测试 JWT |
 | GET | `/health` | 健康检查 |
+| GET | `/ready` | 依赖就绪检查 |
+| GET | `/metrics` | Prometheus 指标 |
+
+### SSE 事件示例
+
+```text
+event: token
+data: {"content":"正在查询供应商...","source":"main"}
+
+event: tool_start
+data: {"name":"supplier_page","id":"call_1"}
+
+event: interrupt
+data: {"interrupt_type":"order_info_supplement","missing_fields":["supplierId"], ...}
+
+event: done
+data: {"thread_id":"...","interrupted":true}
+```
 
 ---
 
-## 开发说明
+## 测试与评估
 
-- 后端代码详细解析见 [PYTHON_BACKEND_GUIDE.md](./PYTHON_BACKEND_GUIDE.md)（4000 行逐文件解析）
-- 修改 Agent 行为：编辑 `src/agent/memory/prompts.py`（系统提示词）
-- 添加新工具：在 `src/agent/tools/` 创建工具文件，在 `main_agent.py` 注册
-- 添加新中间件：在 `src/agent/middlewares/` 创建，在 `main_agent.py` 中间件栈中添加
-- 修改子Agent：编辑 `src/agent/subagents/configs/*.yaml`
+```bash
+# 后端单测
+python -m pytest -q
+
+# 静态评估（不调用模型）
+python evals/run_eval.py
+
+# 真实回归（需要 LLM + MCP + Mongo）
+python evals/run_eval.py --live
+
+# 前端类型检查
+cd frontend
+npx tsc --noEmit
+
+# compose 配置检查
+docker compose config
+```
+
+当前测试覆盖：工具策略、安全、幂等、限流、偏好、schema、核心链路。  
+`evals/` 提供基础回归用例，后续可扩展成功率、工具选择准确率、延迟和 token 指标。
+
+---
+
+## 安全与生产化
+
+已实现：
+
+- JWT 鉴权，tenant/user 绑定
+- 主 Agent 禁止直接调用高危写工具
+- 子 Agent 工具白名单
+- 订单写操作 HITL 审批
+- 幂等键 + 前端防重复提交
+- 沙箱只读、资源限制、默认断网、cap-drop、seccomp
+- MCP 内部 token
+- 下载接口 token 鉴权 + tenant/user 目录隔离
+- 限流、调用上限、熔断
+- 结构化日志、trace、metrics
+
+生产化注意事项：
+
+- 生产环境关闭 `/api/auth/dev-token` 或接入正式登录
+- 不要向业务容器暴露 Docker socket，改用独立沙箱服务/K8s Job
+- 多副本部署时，SandboxManager 是进程内单例，需要分布式锁/粘性路由/独立预热池
+- SSE 当前是普通流，断线重连/事件回放可按需扩展
+- 未启用 gVisor 时，容器隔离强度有限
+- eval 集仍偏小，建议接入真实任务回放与人工标注
+
+---
+
+## 常见问题
+
+**1. 前端 401 / CORS 报错**
+
+- 确认 `ALLOWED_ORIGINS` 包含当前前端地址
+- 使用 `http://localhost:3000` 时，白名单也写 `http://localhost:3000`
+- 确认请求头带 `Authorization: Bearer <JWT>`
+
+**2. MCP 启动后 Agent 没有 ERP 工具**
+
+- 确认 MCP 在 Web 之前启动
+- 检查 `MCP_SERVER_URL`、`MCP_TRANSPORT`、`MCP_STREAMABLE_PATH`
+- 检查 `MCP_AUTH_TOKEN` 两端一致
+- 访问 `http://localhost:9000/mcp` 确认服务存活
+
+**3. 订单创建一直转圈**
+
+- 确认后端识别 `__interrupt__` / `interrupts`
+- 确认前端读取的是平铺的 interrupt 字段，不是 `event.data`
+- 检查审批卡/补充表单是否渲染
+- 用户提交后必须走 `resume`，同一 `thread_id` 不要新建会话
+
+**4. 沙箱创建失败**
+
+- 确认 Docker Desktop/Engine 正常运行
+- 确认已构建 `erp-sandbox-runtime:latest`
+- Compose 部署时确认挂载了 `/var/run/docker.sock`
+- 查看 Web 日志中的 sandbox 错误
+
+**5. 图片中文变方块**
+
+- 重新构建沙箱镜像：
+
+```bash
+docker build -f Dockerfile.sandbox -t erp-sandbox-runtime:latest .
+```
+
+- 镜像内已安装 `fonts-wqy-microhei` 并配置 `/etc/matplotlibrc`
+- 旧容器不会自动使用新镜像，需要删除旧沙箱容器后重建
+
+**6. 流式输出时表格/标题显示异常**
+
+- 前端依赖 `remark-gfm`、`remark-breaks` 和 `normalizeMarkdown`
+- 检查是否绕过了 `MarkdownContent`
+- 表格在分隔行到达前短暂显示文本是正常现象
+
+---
+
+## 相关文档
+
+- [后端开发指南](./PYTHON_BACKEND_GUIDE.md)
+- [项目面试准备（简历 + 高频问答）](./docs/项目面试准备.md)
+- [K8s 部署说明](./k8s/README.md)
+
+---
+
+## 说明
+
+本项目用于学习、演示和二次开发。涉及真实 ERP 写操作时，请务必配置 JWT、HITL 审批、幂等和沙箱隔离，不要直接把模型接到生产写接口上。
