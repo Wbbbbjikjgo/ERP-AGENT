@@ -212,6 +212,15 @@ async def stream_chat_response(
                                 })
                                 continue
 
+                            if interrupt_value.get("type") == "user_input_request":
+                                yield sse_event("interrupt", {
+                                    "interrupt_type": "user_input_request",
+                                    "title": interrupt_value.get("title", "请补充信息"),
+                                    "description": interrupt_value.get("description", ""),
+                                    "fields": interrupt_value.get("fields", []),
+                                })
+                                continue
+
                             # HITL 审批（deepagents HumanInTheLoopMiddleware）
                             action_requests = interrupt_value.get("action_requests")
                             first_action = {}

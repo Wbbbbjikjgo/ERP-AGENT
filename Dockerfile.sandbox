@@ -1,8 +1,23 @@
-# 运行时代码沙箱镜像：预装分析依赖，避免运行期 pip install
+# 运行时基础沙箱镜像（预装常用包，避免每次启动 pip install）
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    MATPLOTLIBRC=/etc/matplotlibrc
+
+# 中文字体：matplotlib 生成图表时避免中文变方块
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-wqy-microhei \
+    && rm -rf /var/lib/apt/lists/*
+
+# 全局 matplotlib 配置：任何用户代码生成的图表都能正确显示中文
+RUN printf '%s\n' \
+    'backend: Agg' \
+    'font.family: sans-serif' \
+    'font.sans-serif: WenQuanYi Micro Hei, DejaVu Sans' \
+    'axes.unicode_minus: False' \
+    > /etc/matplotlibrc
 
 RUN pip install --no-cache-dir matplotlib pandas numpy requests beautifulsoup4 lxml markdownify
 

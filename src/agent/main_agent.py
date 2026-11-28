@@ -347,13 +347,14 @@ def create_main_agent(
     from .tools.chart_generator import generate_chart
     from .tools.web_search import web_search
     from .tools.web_fetch import web_fetch, install_skill
-    from .tools.hitl_tools import request_order_info
+    from .tools.hitl_tools import request_order_info, request_user_input
     from .tools.download_sandbox_file import download_sandbox_file, list_sandbox_files
     from .tools.document_generator import generate_document, generate_table_report
     from .tools.load_skill import load_skill
 
     mcp_tools = load_mcp_tools_sync()
-    custom_tools = [generate_chart, web_search, web_fetch, install_skill, request_order_info,
+    custom_tools = [generate_chart, web_search, web_fetch, install_skill,
+                    request_order_info, request_user_input,
                     download_sandbox_file, list_sandbox_files,
                     generate_document, generate_table_report, load_skill]
     all_tools = mcp_tools + custom_tools

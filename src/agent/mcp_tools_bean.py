@@ -35,6 +35,7 @@ ORDER_TOOL_PATTERNS = [
     "order_page",
     "order_update_status",
     "request_order_info",
+    "request_user_input",
     "part_query",
     "part_search",
     "supplier_query",

@@ -27,6 +27,7 @@
 - `generate_chart`: 生成可视化图表（26种类型）
 - `web_search`: 网络搜索
 - `request_order_info`: 向用户请求订单补充信息
+- `request_user_input`: 通用结构化追问（补充信息/选择方案/风险确认），必须用它代替正文提问
 
 ## 子Agent委派模板
 
@@ -63,7 +64,7 @@ task(agent="procurement-order", prompt="
 
 要求:
 1. 提取订单必要信息
-2. 信息不完整时使用 request_order_info 向用户询问
+2. 信息不完整时使用 request_order_info 或 request_user_input 弹出结构化表单，禁止正文提问
 3. 数据校验通过后提交创建/修改
 4. 等待用户审批确认
 ")
