@@ -89,12 +89,32 @@ export type SSEEvent =
   | SSERevisionEvent;
 
 // ===== 中断数据 =====
+export interface InputFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface InputFieldSpec {
+  key: string;
+  label: string;
+  type?: "text" | "number" | "date" | "select" | "textarea" | "confirm";
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+  defaultValue?: string;
+  options?: InputFieldOption[];
+}
+
 export interface InterruptData {
   interrupt_type: string;
   // order_info_supplement
   extracted_data?: Record<string, unknown>;
   missing_fields?: string[];
   message?: string;
+  // user_input_request
+  title?: string;
+  description?: string;
+  fields?: InputFieldSpec[];
   // hitl_approval
   order_data?: Record<string, unknown>;
   tool_name?: string;

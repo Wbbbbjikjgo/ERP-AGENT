@@ -2,6 +2,7 @@
 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import { Bot, User } from "lucide-react";
 import { ChatMessage } from "@/lib/types";
 import ToolCallDisplay from "./ToolCallDisplay";
@@ -63,7 +64,7 @@ export default function MessageBubble({ message, isStreaming }: Props) {
         ) : (
           <div className="text-sm markdown-body">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
+              remarkPlugins={[remarkGfm, remarkBreaks]}
               components={{
                 a: ({ node: _node, ...props }) => (
                   <a
