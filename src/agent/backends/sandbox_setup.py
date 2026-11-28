@@ -116,6 +116,7 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
             "/workspace": "rw,noexec,nosuid,size=256m,uid=1000,gid=1000",
             "/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
             "/src/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
+            "/conversation_history": "rw,nosuid,size=64m,uid=1000,gid=1000",
         },
     }
 
@@ -194,6 +195,7 @@ def create_secure_sandbox(config: SandboxConfig | None = None) -> CustomOpenSand
                 "/workspace": "rw,noexec,nosuid,size=256m,uid=1000,gid=1000",
                 "/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
                 "/src/skills": "rw,nosuid,size=64m,uid=1000,gid=1000",
+                "/conversation_history": "rw,nosuid,size=64m,uid=1000,gid=1000",
             },
         )
         sandbox_logger.info(
