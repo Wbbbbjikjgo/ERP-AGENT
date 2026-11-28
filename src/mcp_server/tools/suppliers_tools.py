@@ -43,6 +43,8 @@ def register_supplier_tools(mcp: FastMCP):
         Returns:
             分页供应商数据JSON，包含 records, total, current, size, pages
         """
+        # 限制返回规模，避免上百条记录灌入上下文（成本/延迟）
+        size = max(1, min(int(size), 50))
         params = {
             "current": current,
             "size": size,

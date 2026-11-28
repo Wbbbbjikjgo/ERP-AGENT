@@ -83,6 +83,8 @@ def register_order_tools(mcp: FastMCP):
         Returns:
             分页订单数据JSON
         """
+        # 订单列表单次最多 20 条，降低上下文成本
+        size = max(1, min(int(size), 20))
         params = {
             "current": current,
             "size": size,
@@ -112,6 +114,7 @@ def register_order_tools(mcp: FastMCP):
         part_name: str = None,
         start_date: str = None,
         end_date: str = None,
+        limit: int = 50,
     ) -> str:
         """搜索订单明细，支持按零部件名称和时间范围过滤。
 
@@ -119,6 +122,7 @@ def register_order_tools(mcp: FastMCP):
             part_name: 零部件名称（可选，模糊匹配）
             start_date: 开始时间（可选），支持 yyyy-MM-dd 或 yyyy-MM-dd HH:mm:ss
             end_date: 结束时间（可选），支持 yyyy-MM-dd 或 yyyy-MM-dd HH:mm:ss
+            limit: 最多返回明细条数，默认50，最大200（控制上下文成本）
 
         Returns:
             订单明细列表JSON，每条包含零部件信息和供应商信息
@@ -129,6 +133,12 @@ def register_order_tools(mcp: FastMCP):
             "endDate": end_date,
         }
         result = await erp_client.get("/api/orders/search-details", params=params)
+        limit = max(1, min(int(limit), 200))
+        if isinstance(result, dict) and isinstance(result.get("data"), list):
+            rows = result["data"]
+            result = {**result, "data": rows[:limit], "truncated": len(rows) > limit}
+        elif isinstance(result, list):
+            result = result[:limit]
         return json.dumps(result, ensure_ascii=False, indent=2)
 
     @mcp.tool()

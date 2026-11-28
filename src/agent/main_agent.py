@@ -304,7 +304,7 @@ def create_main_agent(
     if actual_sandbox is not None:
         try:
             actual_sandbox.execute(
-                "mkdir -p /workspace/charts /workspace/output /workspace/data /skills /src/skills"
+                "mkdir -p /workspace/charts /workspace/output /workspace/data /workspace/procurement/data /workspace/procurement/charts /conversation_history /skills /src/skills"
             )
             uploaded = _upload_project_to_sandbox(actual_sandbox)
             actual_sandbox.execute(

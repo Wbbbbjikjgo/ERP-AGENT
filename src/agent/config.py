@@ -117,8 +117,8 @@ SKILLS_STORE_NAMESPACE = ("persisted-skills",)
 PREFERENCES_STORE_NAMESPACE = ("user-preferences",)
 
 # ============ Agent 配置 ============
-MAX_MODEL_CALLS = get_env_int("MAX_MODEL_CALLS", 50)
-MAX_TOOL_CALLS = get_env_int("MAX_TOOL_CALLS", 30)
+MAX_MODEL_CALLS = get_env_int("MAX_MODEL_CALLS", 20)
+MAX_TOOL_CALLS = get_env_int("MAX_TOOL_CALLS", 12)
 SUMMARIZATION_THRESHOLD = 0.85  # 85% 上下文窗口时触发摘要
 MAX_AGENTS_CACHE = get_env_int("MAX_AGENTS_CACHE", 32)
 

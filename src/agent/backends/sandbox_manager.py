@@ -211,7 +211,7 @@ class SandboxManager:
             runtime=SANDBOX_RUNTIME,
         )
         sandbox = create_secure_sandbox(config)
-        sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
+        sandbox.execute("mkdir -p /workspace/procurement/data /workspace/procurement/charts /conversation_history /workspace /skills /data /analysis /output")
 
         return SandboxEntry(sandbox=sandbox, state=SandboxState.WARM)
 
@@ -324,7 +324,7 @@ class SandboxManager:
             runtime=SANDBOX_RUNTIME,
         )
         sandbox = create_secure_sandbox(config)
-        sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
+        sandbox.execute("mkdir -p /workspace/procurement/data /workspace/procurement/charts /conversation_history /workspace /skills /data /analysis /output")
 
         entry = SandboxEntry(
             sandbox=sandbox,

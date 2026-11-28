@@ -69,6 +69,8 @@ def register_parts_tools(mcp: FastMCP):
         Returns:
             分页零部件数据JSON，包含 records, total, current, size, pages
         """
+        # 限制返回规模，避免把全部零部件灌入上下文
+        size = max(1, min(int(size), 50))
         params = {
             "current": current,
             "size": size,

@@ -17,8 +17,8 @@ phases:
 
 # 评审器配置（由 RubricMiddleware 消费）
 review:
-  enabled: true              # 是否启用评审回路
-  max_iterations: 2          # 单次 rubric 最多评审迭代次数
+  enabled: false             # 默认关闭评审回路（省 token/降延迟）
+  max_iterations: 1          # 单次 rubric 最多评审迭代次数
   model: null                # 使用主 LLM；可覆盖为 provider:model
   # 仅这些任务类型触发 Review，避免简单问答被反复打回
   task_types: [analysis, order]

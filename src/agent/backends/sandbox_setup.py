@@ -369,7 +369,7 @@ def create_and_setup_sandbox(
     sandbox = create_secure_sandbox(config)
 
     # 初始化标准目录结构
-    sandbox.execute("mkdir -p /workspace /skills /data /analysis /output")
+    sandbox.execute("mkdir -p /workspace/procurement/data /workspace/procurement/charts /conversation_history /workspace /skills /data /analysis /output")
 
     # === 关键：将项目文件同步到沙箱（实现真正的隔离测试）===
     _sync_project_files(sandbox)
