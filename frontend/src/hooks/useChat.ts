@@ -104,7 +104,8 @@ export function useChat() {
 
         case "interrupt":
           setInterrupted(true);
-          setInterruptData(event.data);
+          // 后端 interrupt 事件字段是平铺的（interrupt_type/missing_fields/...），不是嵌套 data
+          setInterruptData(event as InterruptData);
           break;
 
         case "thinking":

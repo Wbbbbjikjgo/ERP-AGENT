@@ -27,10 +27,8 @@ export interface SSEToolEndEvent {
   id: string;
 }
 
-export interface SSEInterruptEvent {
+export interface SSEInterruptEvent extends InterruptData {
   type: "interrupt";
-  interrupt_type: "hitl_approval" | "order_info_supplement";
-  data: InterruptData;
 }
 
 export interface SSEDoneEvent {
