@@ -110,6 +110,7 @@ function ChatWorkspace() {
         onSupplement={handleSupplement}
         onApprove={handleApprove}
         onReject={handleReject}
+        onStop={chat.stop}
       />
     </div>
   );

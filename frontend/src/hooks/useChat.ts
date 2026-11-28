@@ -289,6 +289,14 @@ export function useChat() {
     [threadId, start, resetAssistantState]
   );
 
+  const stop = useCallback(() => {
+    abort();
+    setStreaming(false);
+    setThinking(false);
+    setPhase("idle");
+    setPhaseLabel("已停止");
+  }, [abort]);
+
   const newChat = useCallback(() => {
     abort();
     setMessages([]);
@@ -334,5 +342,6 @@ export function useChat() {
     newChat,
     loadThread,
     abort,
+    stop,
   };
 }

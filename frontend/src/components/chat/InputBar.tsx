@@ -1,15 +1,23 @@
 "use client";
 
 import { useState, useRef, useCallback } from "react";
-import { Send } from "lucide-react";
+import { Send, Square } from "lucide-react";
 
 interface Props {
   onSend: (message: string) => void;
   disabled?: boolean;
   queued?: number;
+  streaming?: boolean;
+  onStop?: () => void;
 }
 
-export default function InputBar({ onSend, disabled, queued = 0 }: Props) {
+export default function InputBar({
+  onSend,
+  disabled,
+  queued = 0,
+  streaming = false,
+  onStop,
+}: Props) {
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -31,7 +39,6 @@ export default function InputBar({ onSend, disabled, queued = 0 }: Props) {
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
-    // 自动调整高度
     const el = e.target;
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, 120) + "px";
@@ -46,7 +53,7 @@ export default function InputBar({ onSend, disabled, queued = 0 }: Props) {
             value={input}
             onChange={handleInput}
             onKeyDown={handleKeyDown}
-            placeholder={disabled ? "AI 正在回答，输入后会自动排队..." : "输入消息，Enter 发送..."}
+            placeholder={disabled ? "AI 正在回答，可点击右侧停止..." : "输入消息，Enter 发送..."}
             rows={1}
             className="flex-1 resize-none outline-none text-sm text-gray-800 placeholder-gray-400 max-h-[120px]"
           />
@@ -55,16 +62,26 @@ export default function InputBar({ onSend, disabled, queued = 0 }: Props) {
               {queued} 条排队
             </span>
           )}
-          <button
-            onClick={handleSend}
-            disabled={!input.trim()}
-            className="shrink-0 p-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-gray-300 text-white rounded-lg transition-colors"
-          >
-            <Send size={16} />
-          </button>
+          {streaming && onStop ? (
+            <button
+              onClick={onStop}
+              title="停止生成"
+              className="shrink-0 p-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
+            >
+              <Square size={16} />
+            </button>
+          ) : (
+            <button
+              onClick={handleSend}
+              disabled={!input.trim()}
+              className="shrink-0 p-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-gray-300 text-white rounded-lg transition-colors"
+            >
+              <Send size={16} />
+            </button>
+          )}
         </div>
         <p className="text-center text-[11px] text-gray-400 mt-2">
-          DeepAgent 智能采购助手 · 基于 Harness Engineering 架构 · Shift+Enter 换行
+          DeepAgent 智能采购助手 · Shift+Enter 换行 · 点击右上角可切换用户
         </p>
       </div>
     </div>
