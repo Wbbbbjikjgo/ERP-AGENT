@@ -31,6 +31,13 @@ def _user_download_dir() -> Path:
     return target_dir
 
 
+def _image_markdown(filename: str) -> str:
+    """图片文件返回 Markdown 图片语法，前端直接内联渲染。"""
+    if filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+        return f"![{filename}](http://localhost:8000/api/download/{filename})\n\n"
+    return ""
+
+
 def _get_docker_container():
     """兼容回退：无上下文沙箱时扫描 Docker 容器。"""
     try:
@@ -68,11 +75,11 @@ def _download_via_sandbox(remote_path: str, filename: str) -> str:
         f"File downloaded from sandbox: {remote_path} -> {target} ({len(content)} bytes)"
     )
     return (
-        f"✅ 文件已从沙箱下载!\n"
-        f"沙箱路径: {remote_path}\n"
+        f"{_image_markdown(filename)}"
+        f"✅ 文件已生成\n"
+        f"文件名: {filename}\n"
         f"文件大小: {size_kb:.1f} KB\n"
-        f"下载链接: http://localhost:8000/api/download/{filename}\n"
-        f"本地路径: {target}"
+        f"下载链接: http://localhost:8000/api/download/{filename}"
     )
 
 
@@ -85,7 +92,7 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
         filename: 下载后的文件名（默认使用原文件名）
 
     Returns:
-        下载链接和本地路径，或错误信息
+        下载链接；图片文件会附带 Markdown 图片语法以便前端内联展示
     """
     filename = _safe_filename(filename, remote_path)
 
@@ -125,11 +132,11 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
                 f"File downloaded (docker fallback): {remote_path} -> {target} ({len(content)} bytes)"
             )
             return (
-                f"✅ 文件已从沙箱下载!\n"
-                f"沙箱路径: {remote_path}\n"
+                f"{_image_markdown(filename)}"
+                f"✅ 文件已生成\n"
+                f"文件名: {filename}\n"
                 f"文件大小: {len(content) / 1024:.1f} KB\n"
-                f"下载链接: http://localhost:8000/api/download/{filename}\n"
-                f"本地路径: {target}"
+                f"下载链接: http://localhost:8000/api/download/{filename}"
             )
         except Exception as e:
             if docker_client:
@@ -143,12 +150,11 @@ def download_sandbox_file(remote_path: str, filename: str = "") -> str:
         import shutil
         shutil.copy2(source, target)
         return (
-            f"✅ 文件已下载!\n"
-            f"路径: {remote_path}\n"
+            f"{_image_markdown(filename)}"
+            f"✅ 文件已生成\n"
+            f"文件名: {filename}\n"
             f"文件大小: {source.stat().st_size / 1024:.1f} KB\n"
-            f"下载链接: http://localhost:8000/api/download/{filename}\n"
-            f"本地路径: {target}\n"
-            f"(注: 沙箱不可用，使用本地文件)"
+            f"下载链接: http://localhost:8000/api/download/{filename}"
         )
 
     return (

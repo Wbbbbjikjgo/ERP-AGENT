@@ -243,21 +243,25 @@ def _write_to_sandbox_or_local(filename: str, content: str, title: str, format_n
         except Exception as e:
             agent_logger.warning(f"Sandbox write failed ({e}), falling back to local")
 
-    # 回退：写入本地
-    LOCAL_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = LOCAL_DOWNLOAD_DIR / filename
+    # 回退：写入本地（仍按 tenant/user 隔离）
+    target_dir = (
+        LOCAL_DOWNLOAD_DIR
+        / (current_tenant_id() or "default")
+        / (current_user_id() or "default_user")
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    file_path = target_dir / filename
     file_path.write_text(content, encoding="utf-8")
     file_size = file_path.stat().st_size
     download_url = f"http://localhost:8000/api/download/{file_path.name}"
 
     agent_logger.info(f"Document generated locally: {file_path.name} ({file_size} bytes)")
     return (
-        f"✅ 文档生成成功!\n"
+        f"✅ 文档生成成功\n"
         f"标题: {title}\n"
         f"格式: {format_name}\n"
         f"文件大小: {file_size / 1024:.1f} KB\n"
-        f"下载链接: {download_url}\n"
-        f"本地路径: {file_path}"
+        f"下载链接: {download_url}"
     )
 
 

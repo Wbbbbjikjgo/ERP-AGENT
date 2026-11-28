@@ -24,6 +24,27 @@ ORDER_REQUIRED_FIELDS = ["orderNumber", "supplierId", "orderDetail"]
 # unitPrice: 商品单价（必须是正数）
 ORDER_DETAIL_REQUIRED_FIELDS = ["partId", "quantity", "unitPrice"]
 
+# 给用户展示的中文字段名（避免直接暴露内部英文字段）
+FIELD_LABELS = {
+    "orderNumber": "订单编号",
+    "supplierId": "供应商ID",
+    "orderDetail": "订单明细",
+    "partId": "零部件ID",
+    "quantity": "数量",
+    "unitPrice": "单价",
+    "expectedDeliveryDate": "期望到货日期",
+    "warehouseLocation": "收货仓库",
+    "supplier_part_mismatch_confirm": "供应商与物料不一致确认",
+    "unitPrice_anomaly_confirm": "单价异常确认",
+}
+
+
+def _label(field: str) -> str:
+    for key, label in FIELD_LABELS.items():
+        if field.startswith(key):
+            return label
+    return field
+
 
 def validate_order_data(data: dict) -> list:
     """校验订单数据，返回缺失字段列表"""
@@ -224,7 +245,7 @@ def request_order_info(extracted_data: str, missing_fields: str) -> str:
             "type": "order_info_request",
             "missing_fields": missing,
             "current_data": data,
-            "message": f"请补充以下订单信息: {', '.join(missing)}",
+            "message": f"请补充以下订单信息: {', '.join(_label(f) for f in missing)}",
         })
 
         # 解析用户补充内容
