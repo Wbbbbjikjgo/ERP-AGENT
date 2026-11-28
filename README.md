@@ -3,8 +3,6 @@
 > 基于 **DeepAgents + LangGraph + MCP** 的摩托车零部件采购助手。  
 > 核心不是“聊天”，而是用 **Harness Engineering** 把 LLM 管成一个可控、可审批、可恢复的采购执行系统。
 
--
-
 ## 项目简介
 
 面向摩托车零部件采购管理场景的 AI Agent 系统。
