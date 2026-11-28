@@ -15,7 +15,7 @@ from ..log_utils import agent_logger
 # 这些字段在创建或更新订单时必须提供，否则数据不完整
 # orderNumber: 订单编号（唯一标识）
 # orderDetail: 订单明细列表（包含具体商品信息）
-ORDER_REQUIRED_FIELDS = ["orderNumber", "orderDetail"]
+ORDER_REQUIRED_FIELDS = ["orderNumber", "supplierId", "orderDetail"]
 
 # 定义订单明细必填字段列表
 # 每个订单明细项必须包含以下三个字段
@@ -150,7 +150,16 @@ def parse_supplement_text(text: str, current_data: dict) -> dict:
         # 将提取的单价添加到订单明细的第一项，转为浮点数
         result.setdefault("orderDetail", [{}])[0]["unitPrice"] = float(price_match.group(1))
 
-    # ----- 3.4 期望到货日期 -----
+    # ----- 3.4 供应商 ID -----
+    supplier_match = re.search(
+        r'(?:supplierId|供应商\s*ID)[=:\s]*(\d+)',
+        text,
+        re.IGNORECASE,
+    )
+    if supplier_match:
+        result["supplierId"] = int(supplier_match.group(1))
+
+    # ----- 3.5 期望到货日期 -----
     date_match = re.search(
         r'(?:expectedDeliveryDate|期望到货日期|到货日期)[=:\s]*(\d{4}-\d{2}-\d{2})',
         text,
@@ -159,7 +168,7 @@ def parse_supplement_text(text: str, current_data: dict) -> dict:
     if date_match:
         result["expectedDeliveryDate"] = date_match.group(1)
 
-    # ----- 3.5 收货仓库 -----
+    # ----- 3.6 收货仓库 -----
     warehouse_match = re.search(
         r'(?:warehouseLocation|收货仓库|仓库)[=:\s]*([^\s,，;；]+)',
         text,
@@ -168,7 +177,7 @@ def parse_supplement_text(text: str, current_data: dict) -> dict:
     if warehouse_match:
         result["warehouseLocation"] = warehouse_match.group(1)
 
-    # ----- 3.6 订单编号 -----
+    # ----- 3.7 订单编号 -----
     order_no_match = re.search(
         r'(?:orderNumber|订单编号|订单号)[=:\s]*([A-Za-z0-9\-]+)',
         text,

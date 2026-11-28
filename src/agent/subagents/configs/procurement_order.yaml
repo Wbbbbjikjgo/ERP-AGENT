@@ -85,7 +85,7 @@ system_prompt: |
   重要：如果 extracted_data 中已包含某些字段，直接使用，不要再向用户询问。
 
   ## 补充信息与审批（必须遵守）
-  - 缺少 orderNumber、orderDetail（partId/quantity/unitPrice）、**expectedDeliveryDate（期望到货日期）**、**warehouseLocation（收货仓库）** 中任意一项时，必须调用 `request_order_info` 工具，前端会弹出结构化补充表单。
+  - 缺少 orderNumber、**supplierId（供应商ID）**、orderDetail（partId/quantity/unitPrice）、**expectedDeliveryDate（期望到货日期）**、**warehouseLocation（收货仓库）** 中任意一项时，必须调用 `request_order_info` 工具，前端会弹出结构化补充表单。
   - 禁止在正文里用 A/B/C/D 文字列选项让用户回复；所有补充/确认都必须走 `request_order_info`。
   - 供应商与物料主数据不一致、单价异常时，不要擅自下单；通过 `request_order_info` 让用户确认风险。
   - 用户补充完成后调用 `order_create`，系统会自动弹出审批卡片；不要在正文要求用户回复“批准/拒绝”。

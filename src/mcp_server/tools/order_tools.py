@@ -20,8 +20,11 @@ def register_order_tools(mcp: FastMCP):
             order_data: 订单数据JSON字符串，格式：
                 {
                     "orderNumber": "PO20260101001",  // 必填，订单编号
+                    "supplierId": 1,                 // 必填，供应商ID
                     "totalAmount": 1000.0,           // 总金额
                     "status": 0,                     // 状态：0=待审核,1=已审核,2=已发货,3=已收货,4=已完成
+                    "expectedDeliveryDate": "2026-11-18", // 期望到货日期
+                    "warehouseLocation": "A区-1号库",     // 收货仓库
                     "remark": "备注",
                     "orderDetail": [                 // 订单明细列表
                         {
