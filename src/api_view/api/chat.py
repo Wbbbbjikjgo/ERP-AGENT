@@ -184,38 +184,61 @@ async def stream_chat_response(
                                     "todos": plan_items,
                                 })
 
-                    # --- 中断检测 ---
-                    if chunk.get("interrupts"):
-                        for interrupt_item in chunk["interrupts"]:
+                    # --- 中断检测（兼容 LangGraph __interrupt__ 与子图中断）---
+                    raw_interrupts = (
+                        chunk.get("interrupts")
+                        or chunk.get("__interrupt__")
+                        or []
+                    )
+                    if raw_interrupts and not isinstance(raw_interrupts, (list, tuple)):
+                        raw_interrupts = [raw_interrupts]
+
+                    if raw_interrupts:
+                        for interrupt_item in raw_interrupts:
                             interrupt_value = (
                                 interrupt_item.value
                                 if hasattr(interrupt_item, "value")
                                 else interrupt_item
                             )
-                            if isinstance(interrupt_value, dict):
-                                # 判断中断类型
-                                if interrupt_value.get("type") == "order_info_request":
-                                    yield sse_event("interrupt", {
-                                        "interrupt_type": "order_info_supplement",
-                                        "missing_fields": interrupt_value.get("missing_fields", []),
-                                        "message": interrupt_value.get("message", ""),
-                                        "extracted_data": interrupt_value.get("current_data", {}),
-                                    })
-                                elif "action_requests" in interrupt_value:
-                                    yield sse_event("interrupt", {
-                                        "interrupt_type": "hitl_approval",
-                                        "tool_name": interrupt_value.get("tool_name", ""),
-                                        "tool_args": interrupt_value.get("action_requests", {}),
-                                        "order_data": interrupt_value.get("action_requests", {}),
-                                    })
-                                else:
-                                    # 通用中断（interrupt_on 触发的审批）
-                                    yield sse_event("interrupt", {
-                                        "interrupt_type": "hitl_approval",
-                                        "tool_name": interrupt_value.get("tool_name", ""),
-                                        "tool_args": interrupt_value.get("tool_args", interrupt_value),
-                                        "order_data": interrupt_value.get("tool_args", interrupt_value),
-                                    })
+                            if not isinstance(interrupt_value, dict):
+                                continue
+
+                            if interrupt_value.get("type") == "order_info_request":
+                                yield sse_event("interrupt", {
+                                    "interrupt_type": "order_info_supplement",
+                                    "missing_fields": interrupt_value.get("missing_fields", []),
+                                    "message": interrupt_value.get("message", ""),
+                                    "extracted_data": interrupt_value.get("current_data", {}),
+                                })
+                                continue
+
+                            # HITL 审批（deepagents HumanInTheLoopMiddleware）
+                            action_requests = interrupt_value.get("action_requests")
+                            first_action = {}
+                            if isinstance(action_requests, list) and action_requests:
+                                first_action = action_requests[0] if isinstance(action_requests[0], dict) else {}
+                            elif isinstance(action_requests, dict):
+                                first_action = action_requests
+
+                            tool_name = (
+                                first_action.get("name")
+                                or first_action.get("tool")
+                                or interrupt_value.get("tool_name")
+                                or ""
+                            )
+                            tool_args = (
+                                first_action.get("args")
+                                or first_action.get("arguments")
+                                or interrupt_value.get("tool_args")
+                                or first_action
+                                or interrupt_value
+                            )
+                            yield sse_event("interrupt", {
+                                "interrupt_type": "hitl_approval",
+                                "tool_name": tool_name,
+                                "tool_args": tool_args,
+                                "order_data": tool_args,
+                            })
 
                         # 保存当前累积的消息
                         if assistant_content:
@@ -299,6 +322,17 @@ async def stream_chat_response(
                 # 过滤评审器内部消息（grader 反馈/评分工具），不展示给用户
                 if _is_internal_namespace(namespace) or _is_internal_token(token, content):
                     continue
+
+                # 过滤框架自动生成的会话摘要（lc_source=summarization）
+                additional = getattr(token, "additional_kwargs", None) or {}
+                if isinstance(additional, dict) and additional.get("lc_source") == "summarization":
+                    continue
+                if isinstance(content, str):
+                    head = content.lstrip()
+                    if head.startswith(
+                        ("## SESSION INTENT", "## SUMMARY", "## ARTIFACTS", "## NEXT STEPS")
+                    ):
+                        continue
 
                 # 修订稿真正开始输出 → 丢弃上一版草稿并通知前端清屏
                 is_new_output = bool(tool_call_chunks) or (
