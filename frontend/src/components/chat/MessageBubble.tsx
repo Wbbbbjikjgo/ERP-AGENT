@@ -6,6 +6,7 @@ import { Bot, User } from "lucide-react";
 import { ChatMessage } from "@/lib/types";
 import ToolCallDisplay from "./ToolCallDisplay";
 import StreamingText from "./StreamingText";
+import { normalizeMarkdown, withDownloadTokens } from "@/lib/markdown";
 
 interface Props {
   message: ChatMessage;
@@ -15,6 +16,9 @@ interface Props {
 export default function MessageBubble({ message, isStreaming }: Props) {
   const isUser = message.role === "user";
   const hasToolCalls = Boolean(message.toolCalls && message.toolCalls.length > 0);
+  const renderedContent = isUser
+    ? message.content
+    : withDownloadTokens(normalizeMarkdown(message.content));
 
   return (
     <div
@@ -58,8 +62,33 @@ export default function MessageBubble({ message, isStreaming }: Props) {
           </div>
         ) : (
           <div className="text-sm markdown-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-              {message.content}
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                a: ({ node: _node, ...props }) => (
+                  <a
+                    {...props}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-blue-600 underline break-all"
+                  />
+                ),
+                img: ({ node: _node, ...props }) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    {...props}
+                    alt={props.alt || "生成图片"}
+                    className="my-3 max-w-full rounded-lg border border-gray-200 shadow-sm"
+                  />
+                ),
+                table: ({ node: _node, ...props }) => (
+                  <div className="my-3 overflow-x-auto">
+                    <table {...props} />
+                  </div>
+                ),
+              }}
+            >
+              {renderedContent}
             </ReactMarkdown>
           </div>
         )}

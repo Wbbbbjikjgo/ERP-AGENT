@@ -9,8 +9,35 @@ interface Props {
   onReject: () => void;
 }
 
+const ORDER_LABELS: Record<string, string> = {
+  orderNumber: "订单编号",
+  supplierId: "供应商 ID",
+  totalAmount: "总金额",
+  status: "订单状态",
+  expectedDeliveryDate: "期望到货日期",
+  warehouseLocation: "收货仓库",
+  remark: "备注",
+  orderDetail: "订单明细",
+};
+
+function normalizeOrder(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.order_data === "string") {
+    try {
+      return JSON.parse(obj.order_data) as Record<string, unknown>;
+    } catch {
+      return obj;
+    }
+  }
+  return obj;
+}
+
 export default function ApprovalCard({ data, onApprove, onReject }: Props) {
-  const orderData = data.order_data || data.tool_args || {};
+  const orderData = normalizeOrder(data.order_data || data.tool_args);
+  const detail = Array.isArray(orderData.orderDetail)
+    ? (orderData.orderDetail as Record<string, unknown>[])
+    : [];
 
   return (
     <div className="mx-6 mb-3 animate-fade-in">
@@ -24,34 +51,62 @@ export default function ApprovalCard({ data, onApprove, onReject }: Props) {
 
         <p className="text-xs text-blue-700 mb-3">
           以下操作需要您的审批确认：
-          {data.tool_name && (
-            <span className="font-medium"> {data.tool_name}</span>
-          )}
+          {data.tool_name && <span className="font-medium"> {data.tool_name}</span>}
         </p>
 
-        {/* 订单详情 */}
         {Object.keys(orderData).length > 0 && (
           <div className="mb-4 p-3 bg-white/70 rounded-lg border border-blue-100">
             <table className="w-full text-xs">
               <tbody>
-                {Object.entries(orderData).map(([key, value]) => (
-                  <tr key={key} className="border-b border-blue-50 last:border-0">
-                    <td className="py-1.5 pr-3 text-gray-500 font-medium whitespace-nowrap">
-                      {key}
-                    </td>
-                    <td className="py-1.5 text-gray-800">
-                      {typeof value === "object"
-                        ? JSON.stringify(value)
-                        : String(value)}
-                    </td>
-                  </tr>
-                ))}
+                {Object.entries(orderData)
+                  .filter(([key]) => key !== "orderDetail")
+                  .map(([key, value]) => (
+                    <tr key={key} className="border-b border-blue-50 last:border-0">
+                      <td className="py-1.5 pr-3 text-gray-500 font-medium whitespace-nowrap">
+                        {ORDER_LABELS[key] || key}
+                      </td>
+                      <td className="py-1.5 text-gray-800 break-all">
+                        {typeof value === "object"
+                          ? JSON.stringify(value, null, 2)
+                          : String(value)}
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
+
+            {detail.length > 0 && (
+              <div className="mt-3">
+                <p className="mb-1 text-[11px] font-medium text-gray-500">订单明细</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border border-blue-100">
+                    <thead className="bg-blue-50/70">
+                      <tr>
+                        <th className="px-2 py-1 text-left text-gray-500">零部件 ID</th>
+                        <th className="px-2 py-1 text-left text-gray-500">数量</th>
+                        <th className="px-2 py-1 text-left text-gray-500">单价</th>
+                        <th className="px-2 py-1 text-left text-gray-500">仓库</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detail.map((d, idx) => (
+                        <tr key={idx} className="border-t border-blue-50">
+                          <td className="px-2 py-1">{String(d.partId ?? "-")}</td>
+                          <td className="px-2 py-1">{String(d.quantity ?? "-")}</td>
+                          <td className="px-2 py-1">{String(d.unitPrice ?? "-")}</td>
+                          <td className="px-2 py-1">
+                            {String(d.warehouseLocation ?? orderData.warehouseLocation ?? "-")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* 审批按钮 */}
         <div className="flex gap-3">
           <button
             onClick={onApprove}

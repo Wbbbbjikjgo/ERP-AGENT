@@ -92,6 +92,7 @@ export default function ChatArea({
       {/* 中断交互区 */}
       {interrupted && interruptData && (
         <InterruptBanner
+          key={JSON.stringify(interruptData)}
           data={interruptData}
           onSupplement={onSupplement}
           onApprove={onApprove}
