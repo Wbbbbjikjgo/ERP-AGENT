@@ -5,14 +5,13 @@ const BASE_URL =
 
 // 开发模式身份（生产环境请登录后把 JWT 写入 localStorage）
 const USER_ID = "user-001";
-const USERNAME = "用户";
 const TOKEN_KEY = "erp_agent_token";
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     // dev 模式后端会读取这两个 header；生产 JWT 模式只认 Authorization
+    // 注意：HTTP header 只能是 ISO-8859-1，不能放中文用户名；用户名走 JWT/请求体
     "X-User-Id": USER_ID,
-    "X-Username": USERNAME,
     ...extra,
   };
   if (typeof window !== "undefined") {
